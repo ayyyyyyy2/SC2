@@ -18,6 +18,11 @@ let mongoClient;
 let mongoConnecting;
 let usersCollection;
 let songsCollection;
+let subscriptionsCollection;
+let libraryCollection;
+let playlistsCollection;
+let likesCollection;
+let commentsCollection;
 let audioBucket;
 let artworkBucket;
 
@@ -25,7 +30,7 @@ function writeJson(res, status, payload, extraHeaders) {
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     ...(extraHeaders || {}),
   });
@@ -36,14 +41,14 @@ function writeText(res, status, text, extraHeaders) {
   res.writeHead(status, {
     "Content-Type": "text/plain; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     ...(extraHeaders || {}),
   });
   res.end(text);
 }
 
-function getMongoUri() {
+ function getMongoUri() {
   const candidates = [
     process.env.MONGODB_URI,
     process.env.MONGO_URI,
@@ -59,7 +64,6 @@ function getMongoUri() {
 }
 
 async function ensureBuilt() {
-  if (fs.existsSync(indexHtmlPath)) return;
   const vite = await import("vite");
   await vite.build();
 }
@@ -78,6 +82,29 @@ async function verifyPassword(password, storedHash) {
   if (typeof storedHash !== "string") return false;
   if (storedHash.startsWith("sha256:")) return storedHash === (await passwordHash(password));
   return false;
+}
+
+function normalizeEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+function escapeRegExp(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseTags(raw) {
+  if (typeof raw !== "string") return [];
+  const parts = raw.split(/[,\s]+/).map((part) => part.trim()).filter(Boolean);
+  const seen = new Set();
+  const tags = [];
+  for (const part of parts) {
+    const cleaned = part.replace(/^#+/, "").toLowerCase().replace(/[^a-z0-9_]/g, "");
+    if (!cleaned || cleaned.length > 30 || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    tags.push(cleaned);
+    if (tags.length >= 15) break;
+  }
+  return tags;
 }
 
 async function getUsersCollection() {
@@ -104,6 +131,73 @@ async function getSongsCollection() {
   return songsCollection;
 }
 
+async function getSubscriptionsCollection() {
+  if (subscriptionsCollection) return subscriptionsCollection;
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  const db = mongoClient.db(defaultDbName);
+  subscriptionsCollection = db.collection("subscriptions");
+  await subscriptionsCollection.createIndex(
+    { viewerEmail: 1, targetEmail: 1 },
+    { unique: true },
+  );
+  await subscriptionsCollection.createIndex({ targetEmail: 1, createdAt: 1 });
+  return subscriptionsCollection;
+}
+
+async function getLibraryCollection() {
+  if (libraryCollection) return libraryCollection;
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  const db = mongoClient.db(defaultDbName);
+  libraryCollection = db.collection("library");
+  await libraryCollection.createIndex({ buyerEmail: 1, songId: 1 }, { unique: true });
+  await libraryCollection.createIndex({ buyerEmail: 1, createdAt: 1 });
+  return libraryCollection;
+}
+
+async function getPlaylistsCollection() {
+  if (playlistsCollection) return playlistsCollection;
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  const db = mongoClient.db(defaultDbName);
+  playlistsCollection = db.collection("playlists");
+  await playlistsCollection.createIndex({ ownerEmail: 1, createdAt: -1 });
+  await playlistsCollection.createIndex({ ownerEmail: 1, id: 1 }, { unique: true });
+  return playlistsCollection;
+}
+
+async function getLikesCollection() {
+  if (likesCollection) return likesCollection;
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  const db = mongoClient.db(defaultDbName);
+  likesCollection = db.collection("likes");
+  await likesCollection.createIndex({ songId: 1, userEmail: 1 }, { unique: true });
+  await likesCollection.createIndex({ songId: 1, createdAt: 1 });
+  return likesCollection;
+}
+
+async function getCommentsCollection() {
+  if (commentsCollection) return commentsCollection;
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  const db = mongoClient.db(defaultDbName);
+  commentsCollection = db.collection("comments");
+  await commentsCollection.createIndex({ songId: 1, createdAt: 1 });
+  return commentsCollection;
+}
+
 async function ensureBuckets() {
   if (audioBucket && artworkBucket) return { audioBucket, artworkBucket };
   const uri = getMongoUri();
@@ -121,10 +215,11 @@ async function registerUser({ email, name, password }) {
   const now = new Date();
   const doc = {
     id: crypto.randomUUID(),
-    email: String(email).trim().toLowerCase(),
+    email: normalizeEmail(email),
     name: String(name || "").trim(),
     password: await passwordHash(password),
     wallet_address: random9Digit(),
+    avatarUrl: "",
     createdAt: now.toISOString(),
   };
   await col.insertOne(doc);
@@ -133,21 +228,333 @@ async function registerUser({ email, name, password }) {
 
 async function findUserByEmail(email) {
   const col = await getUsersCollection();
-  const normalized = String(email).trim().toLowerCase();
+  const normalized = normalizeEmail(email);
   return col.findOne({ email: normalized });
 }
 
-async function enrichSongs(songDocs) {
-  const emails = [...new Set(songDocs.map((song) => String(song.ownerEmail || "").trim().toLowerCase()).filter(Boolean))];
+async function countSubscribersForEmail(email) {
+  const col = await getSubscriptionsCollection();
+  return col.countDocuments({ targetEmail: normalizeEmail(email) });
+}
+
+async function isSubscribed(viewerEmail, targetEmail) {
+  const viewer = normalizeEmail(viewerEmail);
+  const target = normalizeEmail(targetEmail);
+  if (!viewer || !target || viewer === target) return false;
+  const col = await getSubscriptionsCollection();
+  const row = await col.findOne({ viewerEmail: viewer, targetEmail: target });
+  return Boolean(row);
+}
+
+async function listLibrarySongIds(email) {
+  const buyerEmail = normalizeEmail(email);
+  if (!buyerEmail) return [];
+  const col = await getLibraryCollection();
+  const rows = await col
+    .find({ buyerEmail }, { projection: { songId: 1 } })
+    .toArray();
+  return rows
+    .map((row) => String(row.songId || "").trim())
+    .filter(Boolean);
+}
+
+async function listLikedSongIds(email) {
+  const userEmail = normalizeEmail(email);
+  if (!userEmail) return [];
+  const col = await getLikesCollection();
+  const rows = await col
+    .find({ userEmail }, { projection: { songId: 1 } })
+    .toArray();
+  return rows
+    .map((row) => String(row.songId || "").trim())
+    .filter(Boolean);
+}
+
+async function saveAvatar({ email, avatarUrl }) {
+  const col = await getUsersCollection();
+  const normalized = normalizeEmail(email);
+  await col.updateOne(
+    { email: normalized },
+    { $set: { avatarUrl: String(avatarUrl || "").trim() } },
+  );
+  return findUserByEmail(normalized);
+}
+
+async function clearAvatar(email) {
+  return saveAvatar({ email, avatarUrl: "" });
+}
+
+async function toggleSubscription({ viewerEmail, targetEmail }) {
+  const viewer = normalizeEmail(viewerEmail);
+  const target = normalizeEmail(targetEmail);
+  if (!viewer || !target || viewer === target) {
+    return {
+      subscribed: false,
+      subscriberCount: await countSubscribersForEmail(target),
+    };
+  }
+  const col = await getSubscriptionsCollection();
+  const existing = await col.findOne({ viewerEmail: viewer, targetEmail: target });
+  if (existing) {
+    await col.deleteOne({ _id: existing._id });
+    return {
+      subscribed: false,
+      subscriberCount: await countSubscribersForEmail(target),
+    };
+  }
+  await col.insertOne({
+    id: crypto.randomUUID(),
+    viewerEmail: viewer,
+    targetEmail: target,
+    createdAt: new Date().toISOString(),
+  });
+  return {
+    subscribed: true,
+    subscriberCount: await countSubscribersForEmail(target),
+  };
+}
+
+async function addSongToLibrary({ buyerEmail, songId }) {
+  const buyer = normalizeEmail(buyerEmail);
+  const normalizedSongId = String(songId || "").trim();
+  if (!buyer || !normalizedSongId) return;
+  const col = await getLibraryCollection();
+  await col.updateOne(
+    { buyerEmail: buyer, songId: normalizedSongId },
+    {
+      $setOnInsert: {
+        id: crypto.randomUUID(),
+        buyerEmail: buyer,
+        songId: normalizedSongId,
+        createdAt: new Date().toISOString(),
+      },
+    },
+    { upsert: true },
+  );
+}
+
+async function removeSongFromLibrary({ buyerEmail, songId }) {
+  const buyer = normalizeEmail(buyerEmail);
+  const normalizedSongId = String(songId || "").trim();
+  if (!buyer || !normalizedSongId) return;
+  const col = await getLibraryCollection();
+  await col.deleteOne({ buyerEmail: buyer, songId: normalizedSongId });
+}
+
+async function deleteSong({ ownerEmail, songId }) {
+  const email = normalizeEmail(ownerEmail);
+  const normalizedSongId = String(songId || "").trim();
+  if (!email || !normalizedSongId) throw new Error("Missing email or songId");
+
+  const songsCol = await getSongsCollection();
+  const song = await songsCol.findOne({ id: normalizedSongId });
+  if (!song) throw new Error("Song not found");
+  if (normalizeEmail(song.ownerEmail) !== email) {
+    throw new Error("Only the song's author can delete it");
+  }
+
+  const { audioBucket: aBucket, artworkBucket: wBucket } = await ensureBuckets();
+  if (song.audioFileId) {
+    await aBucket.delete(new ObjectId(String(song.audioFileId))).catch(() => {});
+  }
+  if (song.artworkFileId) {
+    await wBucket.delete(new ObjectId(String(song.artworkFileId))).catch(() => {});
+  }
+
+  const [libraryCol, playlistsCol, likesCol, commentsCol] = await Promise.all([
+    getLibraryCollection(),
+    getPlaylistsCollection(),
+    getLikesCollection(),
+    getCommentsCollection(),
+  ]);
+
+  await Promise.all([
+    songsCol.deleteOne({ id: normalizedSongId }),
+    libraryCol.deleteMany({ songId: normalizedSongId }),
+    playlistsCol.updateMany(
+      { songIds: normalizedSongId },
+      { $pull: { songIds: normalizedSongId }, $set: { updatedAt: new Date().toISOString() } },
+    ),
+    likesCol.deleteMany({ songId: normalizedSongId }),
+    commentsCol.deleteMany({ songId: normalizedSongId }),
+  ]);
+
+  return { ok: true, songId: normalizedSongId };
+}
+
+async function listPlaylistsByEmail(email) {
+  const ownerEmail = normalizeEmail(email);
+  if (!ownerEmail) return [];
+  const col = await getPlaylistsCollection();
+  const list = await col.find({ ownerEmail }).sort({ createdAt: -1 }).toArray();
+  return list.map((playlist) => ({
+    id: playlist.id,
+    ownerEmail: playlist.ownerEmail,
+    name: playlist.name,
+    songIds: Array.isArray(playlist.songIds) ? playlist.songIds : [],
+    createdAt: playlist.createdAt,
+    updatedAt: playlist.updatedAt || playlist.createdAt,
+  }));
+}
+
+async function createPlaylist({ ownerEmail, name }) {
+  const email = normalizeEmail(ownerEmail);
+  const title = String(name || "").trim();
+  if (!email || !title) throw new Error("Missing ownerEmail or name");
+  const col = await getPlaylistsCollection();
+  const now = new Date().toISOString();
+  const doc = {
+    id: crypto.randomUUID(),
+    ownerEmail: email,
+    name: title,
+    songIds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  await col.insertOne(doc);
+  return doc;
+}
+
+async function addSongToPlaylist({ ownerEmail, playlistId, songId }) {
+  const email = normalizeEmail(ownerEmail);
+  const normalizedPlaylistId = String(playlistId || "").trim();
+  const normalizedSongId = String(songId || "").trim();
+  if (!email || !normalizedPlaylistId || !normalizedSongId) {
+    throw new Error("Missing ownerEmail, playlistId or songId");
+  }
+  const songsCol = await getSongsCollection();
+  const song = await songsCol.findOne({ id: normalizedSongId });
+  if (!song) throw new Error("Song not found");
+  const col = await getPlaylistsCollection();
+  const playlist = await col.findOne({ ownerEmail: email, id: normalizedPlaylistId });
+  if (!playlist) throw new Error("Playlist not found");
+  await col.updateOne(
+    { ownerEmail: email, id: normalizedPlaylistId },
+    {
+      $addToSet: { songIds: normalizedSongId },
+      $set: { updatedAt: new Date().toISOString() },
+    },
+  );
+}
+
+async function toggleLike({ userEmail, songId }) {
+  const email = normalizeEmail(userEmail);
+  const normalizedSongId = String(songId || "").trim();
+  if (!email || !normalizedSongId) throw new Error("Missing email or songId");
+  const col = await getLikesCollection();
+  const existing = await col.findOne({ songId: normalizedSongId, userEmail: email });
+  if (existing) {
+    await col.deleteOne({ _id: existing._id });
+  } else {
+    await col.insertOne({
+      id: crypto.randomUUID(),
+      songId: normalizedSongId,
+      userEmail: email,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  const likeCount = await col.countDocuments({ songId: normalizedSongId });
+  return { liked: !existing, likeCount };
+}
+
+async function enrichComments(commentDocs) {
+  const emails = [...new Set(commentDocs.map((c) => normalizeEmail(c.userEmail)).filter(Boolean))];
+  const usersCol = await getUsersCollection();
+  const users = emails.length
+    ? await usersCol
+        .find({ email: { $in: emails } }, { projection: { email: 1, name: 1, avatarUrl: 1 } })
+        .toArray()
+    : [];
+  const usersByEmail = new Map(users.map((user) => [normalizeEmail(user.email), user]));
+  return commentDocs.map((comment) => {
+    const email = normalizeEmail(comment.userEmail);
+    const user = usersByEmail.get(email);
+    return {
+      id: comment.id,
+      songId: comment.songId,
+      userEmail: email,
+      userName:
+        user && typeof user.name === "string" && user.name.trim()
+          ? user.name.trim()
+          : email.split("@")[0] || "User",
+      userAvatarUrl:
+        user && typeof user.avatarUrl === "string" && user.avatarUrl.trim()
+          ? user.avatarUrl.trim()
+          : "",
+      text: comment.text,
+      createdAt: comment.createdAt,
+    };
+  });
+}
+
+async function addComment({ userEmail, songId, text }) {
+  const email = normalizeEmail(userEmail);
+  const normalizedSongId = String(songId || "").trim();
+  const trimmed = String(text || "").trim().slice(0, 500);
+  if (!email || !normalizedSongId || !trimmed) {
+    throw new Error("Missing email, songId or text");
+  }
+  const col = await getCommentsCollection();
+  const doc = {
+    id: crypto.randomUUID(),
+    songId: normalizedSongId,
+    userEmail: email,
+    text: trimmed,
+    createdAt: new Date().toISOString(),
+  };
+  await col.insertOne(doc);
+  const [enriched] = await enrichComments([doc]);
+  return enriched;
+}
+
+async function listCommentsForSong(songId) {
+  const normalizedSongId = String(songId || "").trim();
+  if (!normalizedSongId) return [];
+  const col = await getCommentsCollection();
+  const list = await col.find({ songId: normalizedSongId }).sort({ createdAt: 1 }).toArray();
+  return enrichComments(list);
+}
+
+async function enrichSongs(songDocs, viewerEmail) {
+  const emails = [...new Set(songDocs.map((song) => normalizeEmail(song.ownerEmail)).filter(Boolean))];
   const usersCol = await getUsersCollection();
   const users = await usersCol
-    .find({ email: { $in: emails } }, { projection: { email: 1, name: 1, createdAt: 1 } })
+    .find(
+      { email: { $in: emails } },
+      { projection: { email: 1, name: 1, avatarUrl: 1, createdAt: 1 } },
+    )
     .toArray();
   const usersByEmail = new Map(
     users.map((user) => [String(user.email).trim().toLowerCase(), user]),
   );
+
+  const songIds = songDocs.map((song) => song.id).filter(Boolean);
+  const likesCol = await getLikesCollection();
+  const commentsCol = await getCommentsCollection();
+  const normalizedViewer = normalizeEmail(viewerEmail || "");
+  const [likeCounts, commentCounts, viewerLikes] = await Promise.all([
+    songIds.length
+      ? likesCol
+          .aggregate([{ $match: { songId: { $in: songIds } } }, { $group: { _id: "$songId", count: { $sum: 1 } } }])
+          .toArray()
+      : [],
+    songIds.length
+      ? commentsCol
+          .aggregate([{ $match: { songId: { $in: songIds } } }, { $group: { _id: "$songId", count: { $sum: 1 } } }])
+          .toArray()
+      : [],
+    normalizedViewer && songIds.length
+      ? likesCol
+          .find({ userEmail: normalizedViewer, songId: { $in: songIds } }, { projection: { songId: 1 } })
+          .toArray()
+      : [],
+  ]);
+  const likeCountBySong = new Map(likeCounts.map((row) => [row._id, row.count]));
+  const commentCountBySong = new Map(commentCounts.map((row) => [row._id, row.count]));
+  const likedSongIds = new Set(viewerLikes.map((row) => row.songId));
+
   return songDocs.map((song) => {
-    const ownerEmail = String(song.ownerEmail || "").trim().toLowerCase();
+    const ownerEmail = normalizeEmail(song.ownerEmail);
     const owner = usersByEmail.get(ownerEmail);
     return {
       ...song,
@@ -155,7 +562,14 @@ async function enrichSongs(songDocs) {
         owner && typeof owner.name === "string" && owner.name.trim()
           ? owner.name.trim()
           : ownerEmail.split("@")[0] || "User",
+      ownerAvatarUrl:
+        owner && typeof owner.avatarUrl === "string" && owner.avatarUrl.trim()
+          ? owner.avatarUrl.trim()
+          : "",
       ownerCreatedAt: owner?.createdAt || null,
+      likeCount: likeCountBySong.get(song.id) || 0,
+      commentCount: commentCountBySong.get(song.id) || 0,
+      likedByViewer: likedSongIds.has(song.id),
     };
   });
 }
@@ -200,7 +614,7 @@ export function createAppServer() {
       if (req.method === "OPTIONS" && pathname.startsWith("/api/")) {
         res.writeHead(204, {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+          "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
           "Access-Control-Allow-Headers": "Content-Type",
         });
         res.end();
@@ -231,6 +645,7 @@ export function createAppServer() {
                 id: doc.id,
                 email: doc.email,
                 name: doc.name,
+                avatarUrl: doc.avatarUrl,
                 wallet_address: doc.wallet_address,
                 createdAt: doc.createdAt,
               });
@@ -277,6 +692,7 @@ export function createAppServer() {
                 id: user.id,
                 email: user.email,
                 name: user.name,
+                avatarUrl: user.avatarUrl || "",
                 wallet_address: user.wallet_address,
                 createdAt: user.createdAt,
               });
@@ -292,9 +708,61 @@ export function createAppServer() {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/avatar") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const email = normalizeEmail(body.email);
+            const avatarUrl = String(body.avatarUrl || "").trim();
+            if (!email) {
+              writeJson(res, 400, { error: "Missing email" });
+              return;
+            }
+            const user = await findUserByEmail(email);
+            if (!user) {
+              writeJson(res, 404, { error: "Account not found" });
+              return;
+            }
+            const updated = await saveAvatar({ email, avatarUrl });
+            writeJson(res, 200, {
+              email: updated?.email || email,
+              avatarUrl: updated?.avatarUrl || "",
+            });
+          } catch {
+            writeJson(res, 400, { error: "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/avatar") {
+        (async () => {
+          const email = url.searchParams.get("email") || "";
+          if (!email) {
+            writeJson(res, 400, { error: "Missing email" });
+            return;
+          }
+          const user = await findUserByEmail(email);
+          if (!user) {
+            writeJson(res, 404, { error: "Account not found" });
+            return;
+          }
+          const updated = await clearAvatar(email);
+          writeJson(res, 200, {
+            email: updated?.email || normalizeEmail(email),
+            avatarUrl: updated?.avatarUrl || "",
+          });
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
       if (req.method === "POST" && (pathname === "/api/songs" || pathname === "/api/songs/")) {
         const bb = Busboy({ headers: req.headers });
-        const fields = { title: "", description: "", email: "" };
+        const fields = { title: "", description: "", email: "", tags: "" };
         let artworkId = null;
         let audioId = null;
         let finished = false;
@@ -337,6 +805,7 @@ export function createAppServer() {
               ownerEmail: email,
               title: fields.title,
               description: fields.description || "",
+              tags: parseTags(fields.tags),
               artworkFileId: artworkId ? String(artworkId) : null,
               audioFileId: audioId ? String(audioId) : null,
               createdAt: now,
@@ -349,6 +818,27 @@ export function createAppServer() {
           }
         });
         req.pipe(bb);
+        return;
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/songs") {
+        (async () => {
+          const email = url.searchParams.get("email") || "";
+          const songId = url.searchParams.get("songId") || "";
+          if (!email || !songId) {
+            writeJson(res, 400, { error: "Missing email or songId" });
+            return;
+          }
+          try {
+            writeJson(res, 200, await deleteSong({ ownerEmail: email, songId }));
+          } catch (e) {
+            const msg = e && typeof e.message === "string" ? e.message : "Server error";
+            const status = msg === "Song not found" ? 404 : msg.includes("author") ? 403 : 400;
+            writeJson(res, status, { error: msg });
+          }
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
         return;
       }
 
@@ -378,9 +868,10 @@ export function createAppServer() {
       if (req.method === "GET" && pathname === "/api/feed") {
         (async () => {
           try {
+            const viewerEmail = url.searchParams.get("viewerEmail") || "";
             const col = await getSongsCollection();
             const list = await col.find({}).sort({ createdAt: -1 }).toArray();
-            writeJson(res, 200, await enrichSongs(list));
+            writeJson(res, 200, await enrichSongs(list, viewerEmail));
           } catch (e) {
             const msg = e && typeof e.message === "string" ? e.message : "Server error";
             writeJson(res, 500, { error: msg });
@@ -391,7 +882,8 @@ export function createAppServer() {
 
       if (req.method === "GET" && pathname === "/api/user") {
         (async () => {
-          const email = (new URL(req.url ?? "/", "http://localhost")).searchParams.get("email") || "";
+          const email = url.searchParams.get("email") || "";
+          const viewerEmail = url.searchParams.get("viewerEmail") || "";
           if (!email) {
             writeJson(res, 400, { error: "Missing email" });
             return;
@@ -404,15 +896,20 @@ export function createAppServer() {
             }
             const col = await getSongsCollection();
             const songs = await col
-              .find({ ownerEmail: String(email).trim().toLowerCase() })
+              .find({ ownerEmail: normalizeEmail(email) })
               .sort({ createdAt: -1 })
               .limit(100)
               .toArray();
+            const subscriberCount = await countSubscribersForEmail(user.email);
+            const subscribed = await isSubscribed(viewerEmail, user.email);
             writeJson(res, 200, {
               email: user.email,
               name: user.name,
+              avatarUrl: user.avatarUrl || "",
               createdAt: user.createdAt,
               wallet_address: user.wallet_address,
+              subscriberCount,
+              isSubscribed: subscribed,
               songs: await enrichSongs(songs),
             });
           } catch (e) {
@@ -423,6 +920,366 @@ export function createAppServer() {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/subscribe") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const viewerEmail = normalizeEmail(body.viewerEmail);
+            const targetEmail = normalizeEmail(body.targetEmail);
+            if (!viewerEmail || !targetEmail) {
+              writeJson(res, 400, { error: "Missing viewerEmail or targetEmail" });
+              return;
+            }
+            const target = await findUserByEmail(targetEmail);
+            if (!target) {
+              writeJson(res, 404, { error: "Target account not found" });
+              return;
+            }
+            writeJson(res, 200, await toggleSubscription({ viewerEmail, targetEmail }));
+          } catch {
+            writeJson(res, 400, { error: "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/library") {
+        (async () => {
+          const email = url.searchParams.get("email") || "";
+          if (!email) {
+            writeJson(res, 400, { error: "Missing email" });
+            return;
+          }
+          writeJson(res, 200, {
+            songIds: await listLibrarySongIds(email),
+          });
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/library") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const buyerEmail = normalizeEmail(body.buyerEmail);
+            const songId = String(body.songId || "").trim();
+            if (!buyerEmail || !songId) {
+              writeJson(res, 400, { error: "Missing buyerEmail or songId" });
+              return;
+            }
+            const buyer = await findUserByEmail(buyerEmail);
+            if (!buyer) {
+              writeJson(res, 404, { error: "Buyer account not found" });
+              return;
+            }
+            const songsCol = await getSongsCollection();
+            const song = await songsCol.findOne({ id: songId });
+            if (!song) {
+              writeJson(res, 404, { error: "Song not found" });
+              return;
+            }
+            await addSongToLibrary({ buyerEmail, songId });
+            writeJson(res, 200, { ok: true, songId });
+          } catch {
+            writeJson(res, 400, { error: "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/library") {
+        (async () => {
+          const buyerEmail = normalizeEmail(
+            url.searchParams.get("buyerEmail") || url.searchParams.get("email") || "",
+          );
+          const songId = String(url.searchParams.get("songId") || "").trim();
+          if (!buyerEmail || !songId) {
+            writeJson(res, 400, { error: "Missing buyerEmail or songId" });
+            return;
+          }
+          await removeSongFromLibrary({ buyerEmail, songId });
+          writeJson(res, 200, { ok: true, songId });
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/playlists") {
+        (async () => {
+          const email = url.searchParams.get("email") || "";
+          if (!email) {
+            writeJson(res, 400, { error: "Missing email" });
+            return;
+          }
+          writeJson(res, 200, await listPlaylistsByEmail(email));
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/search") {
+        (async () => {
+          const q = (url.searchParams.get("q") || "").trim();
+          const viewerEmail = url.searchParams.get("viewerEmail") || "";
+          if (!q) {
+            writeJson(res, 200, { artists: [], songs: [], playlists: [] });
+            return;
+          }
+          const rx = new RegExp(escapeRegExp(q), "i");
+          const [songsCol, playlistsCol, usersCol] = await Promise.all([
+            getSongsCollection(),
+            getPlaylistsCollection(),
+            getUsersCollection(),
+          ]);
+
+          // Match artists by name so "search by artist" also returns their songs.
+          const matchingUsers = await usersCol
+            .find(
+              { name: rx },
+              { projection: { email: 1, name: 1, avatarUrl: 1 } },
+            )
+            .limit(20)
+            .toArray();
+          const matchingOwnerEmails = matchingUsers
+            .map((user) => normalizeEmail(user.email))
+            .filter(Boolean);
+
+          const artistSongCounts = matchingOwnerEmails.length
+            ? await songsCol
+                .aggregate([
+                  { $match: { ownerEmail: { $in: matchingOwnerEmails } } },
+                  { $group: { _id: "$ownerEmail", count: { $sum: 1 } } },
+                ])
+                .toArray()
+            : [];
+          const songCountByArtist = new Map(
+            artistSongCounts.map((row) => [normalizeEmail(row._id), row.count]),
+          );
+          const artists = matchingUsers.map((user) => {
+            const email = normalizeEmail(user.email);
+            return {
+              email,
+              name:
+                typeof user.name === "string" && user.name.trim()
+                  ? user.name.trim()
+                  : (email.split("@")[0] || "user"),
+              avatarUrl:
+                typeof user.avatarUrl === "string" && user.avatarUrl.trim()
+                  ? user.avatarUrl.trim()
+                  : "",
+              songCount: songCountByArtist.get(email) || 0,
+            };
+          });
+
+          const songDocs = await songsCol
+            .find({
+              $or: [
+                { title: rx },
+                { description: rx },
+                { tags: rx },
+                ...(matchingOwnerEmails.length
+                  ? [{ ownerEmail: { $in: matchingOwnerEmails } }]
+                  : []),
+              ],
+            })
+            .sort({ createdAt: -1 })
+            .limit(30)
+            .toArray();
+          const songs = await enrichSongs(songDocs, viewerEmail);
+
+          const playlistDocs = await playlistsCol
+            .find({ name: rx })
+            .sort({ createdAt: -1 })
+            .limit(20)
+            .toArray();
+          const playlistOwnerEmails = [
+            ...new Set(
+              playlistDocs.map((p) => normalizeEmail(p.ownerEmail)).filter(Boolean),
+            ),
+          ];
+          const playlistOwners = playlistOwnerEmails.length
+            ? await usersCol
+                .find(
+                  { email: { $in: playlistOwnerEmails } },
+                  { projection: { email: 1, name: 1 } },
+                )
+                .toArray()
+            : [];
+          const ownerByEmail = new Map(
+            playlistOwners.map((user) => [normalizeEmail(user.email), user]),
+          );
+          const playlists = playlistDocs.map((p) => {
+            const ownerEmail = normalizeEmail(p.ownerEmail);
+            const owner = ownerByEmail.get(ownerEmail);
+            const songIds = Array.isArray(p.songIds) ? p.songIds : [];
+            return {
+              id: p.id,
+              name: p.name,
+              ownerEmail: p.ownerEmail,
+              ownerName:
+                owner && typeof owner.name === "string" && owner.name.trim()
+                  ? owner.name.trim()
+                  : (ownerEmail.split("@")[0] || "user"),
+              songIds,
+              songCount: songIds.length,
+            };
+          });
+
+          writeJson(res, 200, { artists, songs, playlists });
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/playlists") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const ownerEmail = normalizeEmail(body.ownerEmail);
+            const name = String(body.name || "").trim();
+            if (!ownerEmail || !name) {
+              writeJson(res, 400, { error: "Missing ownerEmail or name" });
+              return;
+            }
+            const owner = await findUserByEmail(ownerEmail);
+            if (!owner) {
+              writeJson(res, 404, { error: "Owner account not found" });
+              return;
+            }
+            writeJson(res, 201, await createPlaylist({ ownerEmail, name }));
+          } catch (e) {
+            writeJson(res, 400, { error: e?.message || "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/playlists/song") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const ownerEmail = normalizeEmail(body.ownerEmail);
+            const playlistId = String(body.playlistId || "").trim();
+            const songId = String(body.songId || "").trim();
+            if (!ownerEmail || !playlistId || !songId) {
+              writeJson(res, 400, { error: "Missing ownerEmail, playlistId or songId" });
+              return;
+            }
+            await addSongToPlaylist({ ownerEmail, playlistId, songId });
+            writeJson(res, 200, { ok: true, playlistId, songId });
+          } catch (e) {
+            writeJson(res, 400, { error: e?.message || "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/likes") {
+        (async () => {
+          const email = url.searchParams.get("email") || "";
+          if (!email) {
+            writeJson(res, 400, { error: "Missing email" });
+            return;
+          }
+          writeJson(res, 200, {
+            songIds: await listLikedSongIds(email),
+          });
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/likes") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const email = normalizeEmail(body.email);
+            const songId = String(body.songId || "").trim();
+            if (!email || !songId) {
+              writeJson(res, 400, { error: "Missing email or songId" });
+              return;
+            }
+            const user = await findUserByEmail(email);
+            if (!user) {
+              writeJson(res, 404, { error: "Account not found" });
+              return;
+            }
+            const songsCol = await getSongsCollection();
+            const song = await songsCol.findOne({ id: songId });
+            if (!song) {
+              writeJson(res, 404, { error: "Song not found" });
+              return;
+            }
+            writeJson(res, 200, await toggleLike({ userEmail: email, songId }));
+          } catch (e) {
+            writeJson(res, 400, { error: e?.message || "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/comments") {
+        (async () => {
+          const songId = url.searchParams.get("songId") || "";
+          if (!songId) {
+            writeJson(res, 400, { error: "Missing songId" });
+            return;
+          }
+          writeJson(res, 200, await listCommentsForSong(songId));
+        })().catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/comments") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            const email = normalizeEmail(body.email);
+            const songId = String(body.songId || "").trim();
+            const text = String(body.text || "").trim();
+            if (!email || !songId || !text) {
+              writeJson(res, 400, { error: "Missing email, songId or text" });
+              return;
+            }
+            const user = await findUserByEmail(email);
+            if (!user) {
+              writeJson(res, 404, { error: "Account not found" });
+              return;
+            }
+            const songsCol = await getSongsCollection();
+            const song = await songsCol.findOne({ id: songId });
+            if (!song) {
+              writeJson(res, 404, { error: "Song not found" });
+              return;
+            }
+            writeJson(res, 201, await addComment({ userEmail: email, songId, text }));
+          } catch (e) {
+            writeJson(res, 400, { error: e?.message || "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
       if ((req.method === "GET" || req.method === "HEAD") && pathname.startsWith("/api/artwork/")) {
         (async () => {
           const id = pathname.split("/").pop();
@@ -430,6 +1287,11 @@ export function createAppServer() {
             const { artworkBucket: wBucket } = await ensureBuckets();
             const oid = new ObjectId(String(id));
             const files = await wBucket.find({ _id: oid }).toArray();
+            if (!files.length) {
+              res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("Not Found");
+              return;
+            }
             const ct = files[0]?.contentType || "image/jpeg";
             if (req.method === "HEAD") {
               res.writeHead(200, { "Content-Type": ct, "X-Content-Type-Options": "nosniff" });
@@ -439,6 +1301,10 @@ export function createAppServer() {
             res.writeHead(200, { "Content-Type": ct, "X-Content-Type-Options": "nosniff" });
             const dl = wBucket.openDownloadStream(oid);
             dl.on("error", () => {
+              if (res.headersSent) {
+                res.destroy();
+                return;
+              }
               res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
               res.end("Not Found");
             });
@@ -458,6 +1324,11 @@ export function createAppServer() {
             const { audioBucket: aBucket } = await ensureBuckets();
             const oid = new ObjectId(String(id));
             const files = await aBucket.find({ _id: oid }).toArray();
+            if (!files.length) {
+              res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("Not Found");
+              return;
+            }
             const ct = files[0]?.contentType || "audio/mpeg";
             const length = files[0]?.length || undefined;
             const range = req.headers.range;
@@ -485,6 +1356,10 @@ export function createAppServer() {
               });
               const dl = aBucket.openDownloadStream(oid, { start, end: end + 1 });
               dl.on("error", () => {
+                if (res.headersSent) {
+                  res.destroy();
+                  return;
+                }
                 res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
                 res.end("Not Found");
               });
@@ -499,6 +1374,10 @@ export function createAppServer() {
             });
             const dl = aBucket.openDownloadStream(oid);
             dl.on("error", () => {
+              if (res.headersSent) {
+                res.destroy();
+                return;
+              }
               res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
               res.end("Not Found");
             });

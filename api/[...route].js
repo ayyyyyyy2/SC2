@@ -1,6 +1,7 @@
 import { MongoClient, ObjectId, GridFSBucket } from "mongodb";
 import crypto from "node:crypto";
 import Busboy from "busboy";
+import fs from "node:fs";
 
 export const runtime = "nodejs";
 export const config = {
@@ -17,6 +18,33 @@ let usersCollection;
 let songsCollection;
 let audioBucket;
 let artworkBucket;
+
+// #region debug-point E:debug-report-helper
+function dbgReport(hypothesisId, location, msg, data) {
+  let url = "http://127.0.0.1:7777/event";
+  let sessionId = "vercel-mongo-ssl";
+  try {
+    const envText = fs.readFileSync(".dbg/vercel-mongo-ssl.env", "utf8");
+    url =
+      envText.match(/DEBUG_SERVER_URL=(.+)/)?.[1]?.trim() || url;
+    sessionId =
+      envText.match(/DEBUG_SESSION_ID=(.+)/)?.[1]?.trim() || sessionId;
+  } catch {}
+  fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionId,
+      runId: "pre-fix",
+      hypothesisId,
+      location,
+      msg,
+      data,
+      ts: Date.now(),
+    }),
+  }).catch(() => {});
+}
+// #endregion
 
 function writeJson(res, status, payload, extraHeaders) {
   res.writeHead(status, {
@@ -51,15 +79,51 @@ function getMongoUri() {
   const found = candidates.find(
     (value) => typeof value === "string" && value.trim().length > 0,
   );
+  // #region debug-point A:env-resolution
+  dbgReport("A", "api/[...route].js:getMongoUri", "[DEBUG] Mongo env resolution", {
+    hasMongoUri: Boolean(process.env.MONGODB_URI),
+    hasMongoUriAlt: Boolean(process.env.MONGO_URI),
+    hasMongoUrl: Boolean(process.env.MONGO_URL),
+    hasDatabaseUrl: Boolean(process.env.DATABASE_URL),
+    hasViteMongoUri: Boolean(process.env.VITE_MONGODB_URI),
+    selectedPrefix:
+      typeof found === "string" ? found.slice(0, 18) : null,
+  });
+  // #endregion
   if (!found) throw new Error("MONGODB_URI not set");
   return found.trim();
 }
 
 async function getMongoClient() {
   const uri = getMongoUri();
+  // #region debug-point B:mongo-connect-start
+  dbgReport("B", "api/[...route].js:getMongoClient", "[DEBUG] Mongo connect start", {
+    dbName: defaultDbName,
+    uriPrefix: uri.slice(0, 24),
+    hasQuery: uri.includes("?"),
+  });
+  // #endregion
   if (!mongoClient) mongoClient = new MongoClient(uri);
   if (!mongoConnecting) mongoConnecting = mongoClient.connect();
-  await mongoConnecting;
+  try {
+    await mongoConnecting;
+  } catch (error) {
+    // #region debug-point C:mongo-connect-error
+    dbgReport("C", "api/[...route].js:getMongoClient", "[DEBUG] Mongo connect error", {
+      name: error?.name || null,
+      code: error?.code || null,
+      message: error?.message || String(error),
+      causeName: error?.cause?.name || null,
+      causeMessage: error?.cause?.message || null,
+    });
+    // #endregion
+    throw error;
+  }
+  // #region debug-point D:mongo-connect-success
+  dbgReport("D", "api/[...route].js:getMongoClient", "[DEBUG] Mongo connect success", {
+    dbName: defaultDbName,
+  });
+  // #endregion
   return mongoClient;
 }
 

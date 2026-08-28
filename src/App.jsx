@@ -1,6 +1,16 @@
 import React from "react";
+import { createPortal } from "react-dom";
+
+// Renders children at document.body so a fixed-position overlay is not trapped
+// inside an ancestor that establishes a containing block (transform, filter,
+// backdrop-filter, etc.).
+function ModalPortal({ children }) {
+  if (typeof document === "undefined") return null;
+  return createPortal(children, document.body);
+}
 
 const SESSION_STORAGE_KEY = "sc22.session.v1";
+const AVATAR_STORAGE_PREFIX = "sc22.avatar.v1:";
 const API_BASE =
   window.location.hostname === "localhost" && window.location.port !== "3003"
     ? "http://localhost:3003"
@@ -24,9 +34,25 @@ function buildUserFromEmail(email) {
     .replace(/[._-]+/g, " ")
     .trim()
     .replace(/\b\w/g, (c) => c.toUpperCase());
-  const seed = encodeURIComponent(email.toLowerCase());
-  const avatarUrl = `https://api.dicebear.com/8.x/identicon/svg?seed=${seed}`;
+  const avatarUrl = getAvatarUrl(email);
   return { email, name: name || "User", avatarUrl };
+}
+
+function normalizeUser(user) {
+  if (!user || typeof user !== "object") return null;
+  const email = normalizeEmail(user.email || "");
+  if (!email) return null;
+  const base = buildUserFromEmail(email);
+  return {
+    ...base,
+    ...user,
+    email,
+    name:
+      typeof user.name === "string" && user.name.trim()
+        ? user.name.trim()
+        : base.name,
+    avatarUrl: getAvatarUrl(email, user.avatarUrl),
+  };
 }
 
 function normalizeEmail(email) {
@@ -43,13 +69,24 @@ async function readErrorMessage(res) {
   return text || "Request failed.";
 }
 
+async function requestDeleteSong({ email, songId }) {
+  const res = await fetch(
+    `${API_BASE}/api/songs?email=${encodeURIComponent(normalizeEmail(email))}&songId=${encodeURIComponent(songId)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) throw new Error(await readErrorMessage(res));
+  return res.json().catch(() => ({ ok: true }));
+}
+
 function readSession() {
   const raw = localStorage.getItem(SESSION_STORAGE_KEY);
   if (!raw) return null;
   const parsed = safeJsonParse(raw);
   if (!parsed || typeof parsed !== "object") return null;
   if (!parsed.user || typeof parsed.user !== "object") return null;
-  return parsed;
+  const user = normalizeUser(parsed.user);
+  if (!user) return null;
+  return { ...parsed, user };
 }
 
 function writeSession(session) {
@@ -58,6 +95,44 @@ function writeSession(session) {
 
 function clearSession() {
   localStorage.removeItem(SESSION_STORAGE_KEY);
+}
+
+function avatarStorageKey(email) {
+  return `${AVATAR_STORAGE_PREFIX}${normalizeEmail(email)}`;
+}
+
+function readStoredAvatar(email) {
+  if (!email) return "";
+  return localStorage.getItem(avatarStorageKey(email)) || "";
+}
+
+function getAvatarUrl(email, preferredAvatarUrl) {
+  const customAvatar =
+    typeof preferredAvatarUrl === "string" && preferredAvatarUrl.trim()
+      ? preferredAvatarUrl.trim()
+      : readStoredAvatar(email);
+  if (customAvatar) return customAvatar;
+  const seed = encodeURIComponent(normalizeEmail(email));
+  return `https://api.dicebear.com/8.x/identicon/svg?seed=${seed}`;
+}
+
+function hashString(value) {
+  let hash = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    hash = (hash * 31 + value.charCodeAt(i)) % 1000003;
+  }
+  return hash;
+}
+
+function getBaseSubscriberCount(email) {
+  const normalized = normalizeEmail(email);
+  return 24 + (hashString(normalized) % 87);
+}
+
+function formatHandle(value) {
+  const text = String(value || "").trim();
+  if (!text) return "@";
+  return text.startsWith("@") ? text : `@${text}`;
 }
 
 function Card({ children }) {
@@ -280,6 +355,8 @@ function AuthScreen({ onLoggedIn }) {
         const user = {
           ...base,
           name: name.trim(),
+          avatarUrl:
+            payload && typeof payload.avatarUrl === "string" ? payload.avatarUrl : base.avatarUrl,
           walletAddress:
             payload && typeof payload.wallet_address === "string"
               ? payload.wallet_address
@@ -313,6 +390,8 @@ function AuthScreen({ onLoggedIn }) {
           payload && typeof payload.name === "string" && payload.name.trim()
             ? payload.name.trim()
             : base.name,
+        avatarUrl:
+          payload && typeof payload.avatarUrl === "string" ? payload.avatarUrl : base.avatarUrl,
         walletAddress:
           payload && typeof payload.wallet_address === "string"
             ? payload.wallet_address
@@ -425,42 +504,6 @@ function AuthScreen({ onLoggedIn }) {
   );
 }
 
-function AccountBottomPanel({ user, onLogout, onPlaySong }) {
-  return (
-    <div className="bottomPanel bottomPanelHome">
-      <div className="bottomGrid">
-        <div className="bottomSection">
-          <div className="sectionTitle">Account</div>
-          <div className="accountRow">
-            <img className="avatar" src={user.avatarUrl} alt="" />
-            <div className="accountMeta">
-              <div className="accountName">{user.name}</div>
-              <div className="accountEmail">{user.email}</div>
-            </div>
-            <button className="secondaryButton" onClick={onLogout}>
-              Log out
-            </button>
-          </div>
-        </div>
-
-        <div className="bottomSection">
-          <div className="sectionTitleRow">
-            <div className="sectionTitle">My songs</div>
-            <button
-              className="glassIconButton"
-              data-role="add-song"
-              onClick={() => window.dispatchEvent(new CustomEvent("open-add-song"))}
-            >
-              +
-            </button>
-          </div>
-          <SongArea email={user.email} onPlaySong={onPlaySong} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function useSongs(email) {
   const [songs, setSongs] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -503,14 +546,17 @@ function shuffleList(items) {
   return copy;
 }
 
-function useFeed() {
+function useFeed(viewerEmail) {
   const [songs, setSongs] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/feed`);
+      const query = viewerEmail
+        ? `?viewerEmail=${encodeURIComponent(normalizeEmail(viewerEmail))}`
+        : "";
+      const res = await fetch(`${API_BASE}/api/feed${query}`);
       if (!res.ok) throw new Error("Failed to load");
       const list = await res.json().catch(() => []);
       setSongs(
@@ -526,7 +572,7 @@ function useFeed() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [viewerEmail]);
 
   React.useEffect(() => {
     load();
@@ -543,7 +589,24 @@ function useFeed() {
   return { songs, loading, reload: load };
 }
 
-function useUserProfile(email) {
+function formatRelativeTime(value) {
+  const date = new Date(value);
+  const ms = Date.now() - date.getTime();
+  if (!Number.isFinite(ms) || ms < 0) return "just now";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const day = Math.floor(hr / 24);
+  if (day < 7) return `${day}d ago`;
+  const week = Math.floor(day / 7);
+  if (week < 5) return `${week}w ago`;
+  return date.toLocaleDateString();
+}
+
+function useUserProfile(email, viewerEmail) {
   const [profile, setProfile] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
 
@@ -557,7 +620,11 @@ function useUserProfile(email) {
       }
       setLoading(true);
       try {
-        const res = await fetch(`${API_BASE}/api/user?email=${encodeURIComponent(email)}`);
+        const params = new URLSearchParams({
+          email: normalizeEmail(email),
+        });
+        if (viewerEmail) params.set("viewerEmail", normalizeEmail(viewerEmail));
+        const res = await fetch(`${API_BASE}/api/user?${params.toString()}`);
         if (!res.ok) throw new Error("Failed to load");
         const data = await res.json();
         if (!cancelled) setProfile(data);
@@ -566,149 +633,56 @@ function useUserProfile(email) {
       }
     }
     load();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-profile", onRefresh);
     return () => {
       cancelled = true;
+      window.removeEventListener("refresh-profile", onRefresh);
     };
-  }, [email]);
+  }, [email, viewerEmail]);
 
   return { profile, loading };
 }
 
-function SongScroller({ email, onPlaySong, nowPlayingId }) {
-  const { songs, loading } = useSongs(email);
-  const [activeId, setActiveId] = React.useState(null);
-  const wrapRef = React.useRef(null);
-  const itemRefs = React.useRef(new Map());
-
-  React.useEffect(() => {
-    if (!songs.length) {
-      setActiveId(null);
-      return;
-    }
-    setActiveId((prev) => (songs.some((s) => s.id === prev) ? prev : songs[0].id));
-  }, [songs]);
-
-  const scrollToId = React.useCallback((id, behavior) => {
-    const wrap = wrapRef.current;
-    const el = itemRefs.current.get(id);
-    if (!wrap || !el) return;
-    const top = el.offsetTop - wrap.clientHeight / 2 + el.offsetHeight / 2;
-    wrap.scrollTo({ top, behavior: behavior || "smooth" });
-  }, []);
-
-  const requestPlay = React.useCallback(
-    (song) => {
-      if (!song) return;
-      const isActive = song.id === activeId;
-      const toggle = song.id === nowPlayingId;
-      if (!isActive) {
-        setActiveId(song.id);
-        scrollToId(song.id, "smooth");
-      }
-      onPlaySong(song, { toggle });
-    },
-    [activeId, nowPlayingId, onPlaySong, scrollToId],
-  );
-
-  React.useEffect(() => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const centerY = wrap.scrollTop + wrap.clientHeight / 2;
-      let bestId = null;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const s of songs) {
-        const el = itemRefs.current.get(s.id);
-        if (!el) continue;
-        const y = el.offsetTop + el.offsetHeight / 2;
-        const d = Math.abs(y - centerY);
-        if (d < bestDist) {
-          bestDist = d;
-          bestId = s.id;
-        }
-      }
-      if (bestId) setActiveId(bestId);
-    };
-
-    const onScroll = () => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(measure);
-    };
-
-    wrap.addEventListener("scroll", onScroll, { passive: true });
-    measure();
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      wrap.removeEventListener("scroll", onScroll);
-    };
-  }, [songs]);
-
-  if (loading) {
-    return <div className="heroPlayerCard">Loading songs…</div>;
-  }
-
-  if (!songs.length) {
-    return (
-      <div className="heroPlayerCard">
-        <div className="heroPlayerEmpty">Add your first song with the + button below.</div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="heroPlayerCard heroPlayerCardScroller">
-      <div className="songScroll" ref={wrapRef}>
-        <div className="songScrollPad" />
-        {songs.map((s) => {
-          const isActive = s.id === activeId;
-          return (
-            <div
-              key={s.id}
-              className={`songScrollItem ${isActive ? "songScrollItemActive" : ""}`}
-              ref={(el) => {
-                if (!el) itemRefs.current.delete(s.id);
-                else itemRefs.current.set(s.id, el);
-              }}
-            >
-              <button
-                type="button"
-                className="songScrollArtworkButton"
-                onClick={() => requestPlay(s)}
-                aria-label="Play/Pause"
-              >
-                <div className="songScrollArtwork">
-                  {s.artworkFileId ? (
-                    <img src={`${API_BASE}/api/artwork/${s.artworkFileId}`} alt="" />
-                  ) : (
-                    <div className="songScrollArtworkPlaceholder">No artwork</div>
-                  )}
-                </div>
-              </button>
-              <div className="songScrollBody">
-                <div className="songScrollTitle">{s.title}</div>
-                {s.description ? <div className="songScrollDesc">{s.description}</div> : null}
-                <div className="mutedText">Tap artwork to {s.id === nowPlayingId ? "pause" : "play"}.</div>
-              </div>
-            </div>
-          );
-        })}
-        <div className="songScrollPad" />
-      </div>
-    </div>
-  );
-}
-
-function AppTopBar({ onGoHome, onGoForYou, activeScreen }) {
+function AppTopBar({ onGoHome, onGoForYou, onOpenSearch, activeScreen }) {
   return (
     <div className="topBar topBarHome">
       <div className="topBarHomeInner">
         <div className="topLeftBrand">
-          <AppLogo className="cornerLogo cornerLogoHome" />
+          <button
+            type="button"
+            className="brandHomeButton"
+            onClick={onGoHome}
+            aria-label="Go to home"
+          >
+            <AppLogo className="cornerLogo cornerLogoHome" />
+          </button>
         </div>
         <div className="topNavTabs">
+          {onOpenSearch ? (
+            <button
+              type="button"
+              className="topNavTab topNavIconButton"
+              onClick={onOpenSearch}
+              aria-label="Search songs, playlists and artists"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.5" y2="16.5" />
+              </svg>
+            </button>
+          ) : null}
           <button
             type="button"
             className={`topNavTab ${activeScreen === "home" ? "topNavTabActive" : ""}`}
@@ -732,11 +706,27 @@ function AppTopBar({ onGoHome, onGoForYou, activeScreen }) {
 function HomeScreen({
   session,
   onLogout,
-  nowPlaying,
   onPlaySong,
+  onAddToQueue,
+  onPlayFromList,
   onGoForYou,
+  onOpenAccount,
+  onOpenSearch,
 }) {
-  const nowPlayingId = nowPlaying?.id || null;
+  const { songs: librarySongs, loading: libraryLoading } = useLibrarySongs(session.user.email);
+  const { songs: allSongs, loading: allSongsLoading } = useAllSongs();
+  const { likedKeys, loading: likedKeysLoading } = useLikedSongIds(session.user.email);
+  const likedSongs = React.useMemo(
+    () => allSongs.filter((song) => likedKeys.has(song.id)),
+    [allSongs, likedKeys],
+  );
+  const likedLoading = allSongsLoading || likedKeysLoading;
+  const {
+    playlists,
+    loading: playlistsLoading,
+    createPlaylist,
+    addSongToPlaylist,
+  } = usePlaylists(session.user.email);
 
   return (
     <div className="homeViewport">
@@ -744,27 +734,66 @@ function HomeScreen({
         <AppTopBar
           onGoHome={() => {}}
           onGoForYou={onGoForYou}
+          onOpenSearch={onOpenSearch}
           activeScreen="home"
         />
 
         <div className="content contentHome">
           <div className="hero heroHome">
             <div className="heroEyebrow">Main window</div>
-            <div className="heroTitle">Welcome back, {session.user.name}.</div>
-            <div className="heroSubtitle">Your music space is ready.</div>
-            <SongScroller
-              email={session.user.email}
-              onPlaySong={onPlaySong}
-              nowPlayingId={nowPlayingId}
-            />
+            <div className="heroTitle">
+              <span className="heroTitleText">Welcome back, </span>
+              <button
+                type="button"
+                className="heroNameButton"
+                onClick={onOpenAccount}
+                aria-label={`Open ${formatHandle(session.user.name)} personal account`}
+              >
+                {formatHandle(session.user.name)}.
+              </button>
+            </div>
+          </div>
+
+          <div className="homeSectionStack">
+            <div className="bottomSection homeMainSection">
+              <LibraryArea
+                songs={librarySongs}
+                loading={libraryLoading}
+                playlists={playlists}
+                playlistsLoading={playlistsLoading}
+                likedSongs={likedSongs}
+                likedLoading={likedLoading}
+                allSongs={allSongs}
+                allSongsLoading={allSongsLoading}
+                onPlaySong={onPlaySong}
+                onAddToQueue={onAddToQueue}
+                onPlayFromList={onPlayFromList}
+                onCreatePlaylist={createPlaylist}
+                onAddSongToPlaylist={addSongToPlaylist}
+              />
+            </div>
+
+            <div className="bottomSection homeMainSection">
+              <div className="sectionTitleRow">
+                <div className="sectionTitle">My songs</div>
+                <button
+                  className="glassIconButton"
+                  data-role="add-song"
+                  onClick={() => window.dispatchEvent(new CustomEvent("open-add-song"))}
+                >
+                  +
+                </button>
+              </div>
+              <SongArea email={session.user.email} onPlaySong={onPlaySong} />
+            </div>
+          </div>
+
+          <div className="heroActionRow homeLogoutRow">
+            <button type="button" className="secondaryButton heroLogoutButton" onClick={onLogout}>
+              Log out
+            </button>
           </div>
         </div>
-
-        <AccountBottomPanel
-          user={session.user}
-          onLogout={onLogout}
-          onPlaySong={onPlaySong}
-        />
         <AddSongModal email={session.user.email} />
       </div>
     </div>
@@ -775,10 +804,14 @@ function ForYouScreen({
   session,
   nowPlaying,
   onPlaySong,
+  onAddToQueue,
   onGoHome,
   onOpenProfile,
+  onOpenSearch,
 }) {
-  const { songs, loading } = useFeed();
+  const viewerEmail = session.user.email;
+  const { songs, loading } = useFeed(viewerEmail);
+  const { playlists, addSongToPlaylist } = usePlaylists(viewerEmail);
 
   return (
     <div className="homeViewport">
@@ -786,6 +819,7 @@ function ForYouScreen({
         <AppTopBar
           onGoHome={onGoHome}
           onGoForYou={() => {}}
+          onOpenSearch={onOpenSearch}
           activeScreen="for-you"
         />
         <div className="forYouPages">
@@ -795,34 +829,17 @@ function ForYouScreen({
           ) : null}
           {!loading
             ? songs.map((song) => (
-                <div key={song.id} className="forYouPage">
-                  <button
-                    type="button"
-                    className="forYouArtworkButton"
-                    onClick={() => onPlaySong(song, { toggle: song.id === nowPlaying?.id })}
-                  >
-                    {song.artworkFileId ? (
-                      <img
-                        className="forYouArtwork"
-                        src={`${API_BASE}/api/artwork/${song.artworkFileId}`}
-                        alt=""
-                      />
-                    ) : (
-                      <div className="forYouArtworkPlaceholder">No artwork</div>
-                    )}
-                  </button>
-                  <div className="forYouOverlay">
-                    <div className="forYouSongTitle">{song.title}</div>
-                    {song.description ? <div className="forYouSongDesc">{song.description}</div> : null}
-                  </div>
-                  <button
-                    type="button"
-                    className="authorBubble"
-                    onClick={() => onOpenProfile(song.ownerEmail)}
-                  >
-                    @{song.ownerName || song.ownerEmail}
-                  </button>
-                </div>
+                <ForYouCard
+                  key={song.id}
+                  song={song}
+                  viewerEmail={viewerEmail}
+                  nowPlaying={nowPlaying}
+                  onPlaySong={onPlaySong}
+                  onAddToQueue={onAddToQueue}
+                  onOpenProfile={onOpenProfile}
+                  playlists={playlists}
+                  onAddSongToPlaylist={addSongToPlaylist}
+                />
               ))
             : null}
         </div>
@@ -832,21 +849,713 @@ function ForYouScreen({
   );
 }
 
-function ProfileScreen({
-  email,
+function ForYouCard({
+  song,
+  viewerEmail,
+  nowPlaying,
+  onPlaySong,
+  onAddToQueue,
+  onOpenProfile,
+  playlists,
+  onAddSongToPlaylist,
+}) {
+  const [liked, setLiked] = React.useState(Boolean(song.likedByViewer));
+  const [likeCount, setLikeCount] = React.useState(
+    typeof song.likeCount === "number" ? song.likeCount : 0,
+  );
+  const [likeBusy, setLikeBusy] = React.useState(false);
+  const [commentCount, setCommentCount] = React.useState(
+    typeof song.commentCount === "number" ? song.commentCount : 0,
+  );
+  const [commentsOpen, setCommentsOpen] = React.useState(false);
+  const [comments, setComments] = React.useState([]);
+  const [commentsLoaded, setCommentsLoaded] = React.useState(false);
+  const [commentsLoading, setCommentsLoading] = React.useState(false);
+  const [commentText, setCommentText] = React.useState("");
+  const [commentBusy, setCommentBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [optionsOpen, setOptionsOpen] = React.useState(false);
+  const longPress = useLongPress(() => setOptionsOpen(true));
+
+  React.useEffect(() => {
+    setLiked(Boolean(song.likedByViewer));
+    setLikeCount(typeof song.likeCount === "number" ? song.likeCount : 0);
+    setCommentCount(typeof song.commentCount === "number" ? song.commentCount : 0);
+  }, [song.id, song.likedByViewer, song.likeCount, song.commentCount]);
+
+  async function onToggleLike() {
+    if (likeBusy) return;
+    const prevLiked = liked;
+    const prevCount = likeCount;
+    setLikeBusy(true);
+    setLiked(!prevLiked);
+    setLikeCount(prevCount + (prevLiked ? -1 : 1));
+    try {
+      const res = await fetch(`${API_BASE}/api/likes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: viewerEmail, songId: song.id }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === "object") {
+        setLiked(Boolean(data.liked));
+        setLikeCount(typeof data.likeCount === "number" ? data.likeCount : prevCount);
+        window.dispatchEvent(new CustomEvent("refresh-likes"));
+      }
+    } catch (e) {
+      setLiked(prevLiked);
+      setLikeCount(prevCount);
+      setError(e instanceof Error ? e.message : "Couldn't update like.");
+    } finally {
+      setLikeBusy(false);
+    }
+  }
+
+  async function loadComments() {
+    setCommentsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/comments?songId=${encodeURIComponent(song.id)}`);
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const list = await res.json().catch(() => []);
+      setComments(Array.isArray(list) ? list : []);
+      setCommentsLoaded(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't load comments.");
+    } finally {
+      setCommentsLoading(false);
+    }
+  }
+
+  function onToggleComments() {
+    const next = !commentsOpen;
+    setCommentsOpen(next);
+    if (next && !commentsLoaded) void loadComments();
+  }
+
+  async function onSubmitComment(e) {
+    e.preventDefault();
+    const text = commentText.trim();
+    if (!text || commentBusy) return;
+    setCommentBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: viewerEmail, songId: song.id, text }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const comment = await res.json().catch(() => null);
+      if (comment && typeof comment === "object") {
+        setComments((prev) => [...prev, comment]);
+        setCommentCount((prev) => prev + 1);
+        setCommentText("");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't post comment.");
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  return (
+    <div className="forYouPage">
+      <button
+        type="button"
+        className="forYouArtworkButton"
+        onClick={() => onPlaySong(song, { toggle: song.id === nowPlaying?.id })}
+        {...longPress}
+      >
+        {song.artworkFileId ? (
+          <img
+            className="forYouArtwork"
+            src={`${API_BASE}/api/artwork/${song.artworkFileId}`}
+            alt=""
+          />
+        ) : (
+          <div className="forYouArtworkPlaceholder">No artwork</div>
+        )}
+      </button>
+      <div className="forYouOverlay">
+        <div className="forYouSongTitle">{song.title}</div>
+        {song.description ? <div className="forYouSongDesc">{song.description}</div> : null}
+        {Array.isArray(song.tags) && song.tags.length ? (
+          <div className="forYouTagRow">
+            {song.tags.map((tag) => (
+              <span key={tag} className="forYouTagChip">
+                #{tag}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        className="authorBubble"
+        onClick={() => onOpenProfile(song.ownerEmail)}
+      >
+        @{song.ownerName || song.ownerEmail}
+      </button>
+      <div className="forYouActionRail">
+        <button
+          type="button"
+          className={`forYouActionButton ${liked ? "forYouActionButtonActive" : ""}`}
+          onClick={onToggleLike}
+          disabled={likeBusy}
+          aria-pressed={liked}
+          aria-label={liked ? "Unlike" : "Like"}
+        >
+          <span className="forYouActionIcon">{liked ? "♥" : "♡"}</span>
+        </button>
+        <span className="forYouActionCount">{likeCount}</span>
+        <button
+          type="button"
+          className={`forYouActionButton ${commentsOpen ? "forYouActionButtonActive" : ""}`}
+          onClick={onToggleComments}
+          aria-expanded={commentsOpen}
+          aria-label="Comments"
+        >
+          <span className="forYouActionIcon">💬</span>
+        </button>
+        <span className="forYouActionCount">{commentCount}</span>
+      </div>
+      {commentsOpen ? (
+        <ModalPortal>
+        <div className="modalBackdrop" onClick={() => setCommentsOpen(false)}>
+          <div className="modalCard commentsModalCard" onClick={(e) => e.stopPropagation()}>
+            <div className="modalTitle">Comments</div>
+            <div className="commentsList">
+              {commentsLoading ? <div className="commentsEmpty">Loading comments…</div> : null}
+              {!commentsLoading && commentsLoaded && !comments.length ? (
+                <div className="commentsEmpty">No comments yet. Be the first to say something.</div>
+              ) : null}
+              {!commentsLoading
+                ? comments.map((comment) => (
+                    <div key={comment.id} className="commentRow">
+                      <div className="commentRowHead">
+                        <span className="commentAuthor">
+                          {formatHandle(comment.userName || comment.userEmail)}
+                        </span>
+                        <span className="commentTime">{formatRelativeTime(comment.createdAt)}</span>
+                      </div>
+                      <div className="commentText">{comment.text}</div>
+                    </div>
+                  ))
+                : null}
+            </div>
+            {error ? <div className="error">{error}</div> : null}
+            <form className="commentForm" onSubmit={onSubmitComment}>
+              <input
+                className="commentInput"
+                placeholder="Add a comment…"
+                value={commentText}
+                maxLength={500}
+                onChange={(e) => setCommentText(e.target.value)}
+              />
+              <button className="primaryButton" disabled={commentBusy || !commentText.trim()}>
+                {commentBusy ? "Posting…" : "Post"}
+              </button>
+            </form>
+            <div className="modalActions">
+              <button type="button" className="secondaryButton" onClick={() => setCommentsOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      ) : null}
+      {optionsOpen ? (
+        <ModalPortal>
+        <div className="modalBackdrop" onClick={() => setOptionsOpen(false)}>
+          <div className="modalCard songOptionsWindow" onClick={(e) => e.stopPropagation()}>
+            <div className="songOptionsHeader">
+              <div className="songMiniThumb" aria-hidden="true">
+                {song.artworkFileId ? (
+                  <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
+                ) : (
+                  <div className="songMiniThumbPlaceholder" />
+                )}
+              </div>
+              <div className="songMiniMeta">
+                <div className="songMiniTitle">{song.title}</div>
+                <div className="songMiniOwner">
+                  {formatHandle(song.ownerName || song.ownerEmail || "user")}
+                </div>
+              </div>
+            </div>
+            <div className="songOptionsTitle">Options</div>
+            <button
+              type="button"
+              className="secondaryButton songOptionsQueueButton"
+              disabled={!song.audioFileId}
+              onClick={() => {
+                onAddToQueue?.(song);
+                setOptionsOpen(false);
+              }}
+            >
+              ▶ Add to queue
+            </button>
+            <PlaylistPickerButton
+              playlists={playlists}
+              onAdd={(playlistId) => onAddSongToPlaylist(playlistId, song.id)}
+            />
+            <div className="modalActions">
+              <button type="button" className="secondaryButton" onClick={() => setOptionsOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      ) : null}
+    </div>
+  );
+}
+
+function useSongLibrary(viewerEmail) {
+  const [libraryKeys, setLibraryKeys] = React.useState(new Set());
+  const [loading, setLoading] = React.useState(true);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      if (!viewerEmail) {
+        setLibraryKeys(new Set());
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      const res = await fetch(
+        `${API_BASE}/api/library?email=${encodeURIComponent(normalizeEmail(viewerEmail))}`,
+      );
+      if (!res.ok) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
+      const data = await res.json().catch(() => ({ songIds: [] }));
+      if (cancelled) return;
+      const ids = Array.isArray(data?.songIds)
+        ? data.songIds.filter((item) => typeof item === "string" && item.trim())
+        : [];
+      setLibraryKeys(new Set(ids));
+      setLoading(false);
+    }
+    void load();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-songs", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("refresh-songs", onRefresh);
+    };
+  }, [viewerEmail]);
+
+  const hasSong = React.useCallback(
+    (song) => {
+      const key = song && typeof song.id === "string" ? song.id : "";
+      return key ? libraryKeys.has(key) : false;
+    },
+    [libraryKeys],
+  );
+
+  const buySong = React.useCallback(
+    async (song) => {
+      const songId = song && typeof song.id === "string" ? song.id : "";
+      if (!songId || !viewerEmail) return;
+      const res = await fetch(`${API_BASE}/api/library`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          buyerEmail: normalizeEmail(viewerEmail),
+          songId,
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      setLibraryKeys((prev) => {
+        if (prev.has(songId)) return prev;
+        const next = new Set(prev);
+        next.add(songId);
+        return next;
+      });
+      window.dispatchEvent(new CustomEvent("refresh-songs"));
+    },
+    [viewerEmail],
+  );
+
+  const removeSong = React.useCallback(
+    async (song) => {
+      const songId = song && typeof song.id === "string" ? song.id : "";
+      if (!songId || !viewerEmail) return;
+      const res = await fetch(
+        `${API_BASE}/api/library?buyerEmail=${encodeURIComponent(
+          normalizeEmail(viewerEmail),
+        )}&songId=${encodeURIComponent(songId)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      setLibraryKeys((prev) => {
+        if (!prev.has(songId)) return prev;
+        const next = new Set(prev);
+        next.delete(songId);
+        return next;
+      });
+      window.dispatchEvent(new CustomEvent("refresh-songs"));
+    },
+    [viewerEmail],
+  );
+
+  return { libraryKeys, loading, hasSong, buySong, removeSong };
+}
+
+function useLibrarySongs(email) {
+  const { libraryKeys, loading: libraryLoading } = useSongLibrary(email);
+  const [songs, setSongs] = React.useState([]);
+  const [loadingSongs, setLoadingSongs] = React.useState(true);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoadingSongs(true);
+      const res = await fetch(`${API_BASE}/api/feed`);
+      if (!res.ok) {
+        if (!cancelled) {
+          setSongs([]);
+          setLoadingSongs(false);
+        }
+        return;
+      }
+      const list = await res.json().catch(() => []);
+      if (cancelled) return;
+      setSongs(
+        Array.isArray(list)
+          ? list.filter((song) => song && typeof song === "object" && typeof song.id === "string")
+          : [],
+      );
+      setLoadingSongs(false);
+    }
+    void load();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-songs", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("refresh-songs", onRefresh);
+    };
+  }, []);
+
+  const ownedSongs = React.useMemo(
+    () => songs.filter((song) => libraryKeys.has(song.id)),
+    [libraryKeys, songs],
+  );
+
+  return { songs: ownedSongs, loading: libraryLoading || loadingSongs };
+}
+
+function useLikedSongIds(viewerEmail) {
+  const [likedKeys, setLikedKeys] = React.useState(new Set());
+  const [loading, setLoading] = React.useState(true);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      if (!viewerEmail) {
+        setLikedKeys(new Set());
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      const res = await fetch(
+        `${API_BASE}/api/likes?email=${encodeURIComponent(normalizeEmail(viewerEmail))}`,
+      );
+      if (!res.ok) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
+      const data = await res.json().catch(() => ({ songIds: [] }));
+      if (cancelled) return;
+      const ids = Array.isArray(data?.songIds)
+        ? data.songIds.filter((item) => typeof item === "string" && item.trim())
+        : [];
+      setLikedKeys(new Set(ids));
+      setLoading(false);
+    }
+    void load();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-likes", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("refresh-likes", onRefresh);
+    };
+  }, [viewerEmail]);
+
+  return { likedKeys, loading };
+}
+
+function useAllSongs() {
+  const [songs, setSongs] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      const res = await fetch(`${API_BASE}/api/feed`);
+      if (!res.ok) {
+        if (!cancelled) {
+          setSongs([]);
+          setLoading(false);
+        }
+        return;
+      }
+      const list = await res.json().catch(() => []);
+      if (cancelled) return;
+      setSongs(
+        Array.isArray(list)
+          ? list.filter((song) => song && typeof song === "object" && typeof song.id === "string")
+          : [],
+      );
+      setLoading(false);
+    }
+    void load();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-songs", onRefresh);
+    window.addEventListener("refresh-likes", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("refresh-songs", onRefresh);
+      window.removeEventListener("refresh-likes", onRefresh);
+    };
+  }, []);
+
+  return { songs, loading };
+}
+
+function usePlaylists(email) {
+  const [playlists, setPlaylists] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+
+  const load = React.useCallback(async () => {
+    if (!email) {
+      setPlaylists([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const res = await fetch(
+      `${API_BASE}/api/playlists?email=${encodeURIComponent(normalizeEmail(email))}`,
+    );
+    if (!res.ok) {
+      setPlaylists([]);
+      setLoading(false);
+      return;
+    }
+    const data = await res.json().catch(() => []);
+    setPlaylists(Array.isArray(data) ? data : []);
+    setLoading(false);
+  }, [email]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function loadSafe() {
+      await load();
+      if (cancelled) return;
+    }
+    void loadSafe();
+    function onRefresh() {
+      void load();
+    }
+    window.addEventListener("refresh-playlists", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("refresh-playlists", onRefresh);
+    };
+  }, [load]);
+
+  const createPlaylist = React.useCallback(
+    async (name) => {
+      const title = String(name || "").trim();
+      if (!title || !email) throw new Error("Enter a playlist name.");
+      const res = await fetch(`${API_BASE}/api/playlists`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerEmail: normalizeEmail(email),
+          name: title,
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const created = await res.json().catch(() => null);
+      setPlaylists((prev) => (created ? [created, ...prev] : prev));
+      return created;
+    },
+    [email],
+  );
+
+  const addSongToPlaylist = React.useCallback(
+    async (playlistId, songId) => {
+      if (!email || !playlistId || !songId) throw new Error("Choose a playlist first.");
+      const res = await fetch(`${API_BASE}/api/playlists/song`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerEmail: normalizeEmail(email),
+          playlistId,
+          songId,
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      setPlaylists((prev) =>
+        prev.map((playlist) =>
+          playlist.id !== playlistId
+            ? playlist
+            : {
+                ...playlist,
+                songIds: Array.isArray(playlist.songIds)
+                  ? Array.from(new Set([...playlist.songIds, songId]))
+                  : [songId],
+              },
+        ),
+      );
+    },
+    [email],
+  );
+
+  return { playlists, loading, createPlaylist, addSongToPlaylist };
+}
+
+function PersonalAvatarPanel({ user, isOwner, onChangeAvatar }) {
+  const inputRef = React.useRef(null);
+  const [error, setError] = React.useState("");
+
+  function onSelectFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError("Choose an image file.");
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setError("Avatar must be 4 MB or smaller.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        setError("Could not read that image.");
+        return;
+      }
+      setError("");
+      onChangeAvatar(reader.result);
+    };
+    reader.onerror = () => setError("Could not read that image.");
+    reader.readAsDataURL(file);
+  }
+
+  return (
+    <div className="personalAvatarBlock">
+      <img className="personalAvatar" src={user.avatarUrl} alt="" />
+      {isOwner ? (
+        <div className="personalAvatarActions">
+          <button
+            type="button"
+            className="secondaryButton personalMiniButton"
+            onClick={() => inputRef.current?.click()}
+          >
+            Change
+          </button>
+          {error ? <div className="heroAvatarError">{error}</div> : null}
+          <input
+            ref={inputRef}
+            className="srOnlyInput"
+            type="file"
+            accept="image/*"
+            onChange={onSelectFile}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PersonalAccountLayout({
+  viewerEmail,
+  user,
+  songs,
+  loading,
+  isOwner,
   onBack,
   nowPlaying,
   onPlaySong,
+  onChangeAvatar,
 }) {
-  const { profile, loading } = useUserProfile(email);
-  const user = React.useMemo(() => {
-    if (!profile || typeof profile !== "object") return null;
-    return {
-      email: profile.email,
-      name: profile.name || buildUserFromEmail(profile.email).name,
-      avatarUrl: buildUserFromEmail(profile.email).avatarUrl,
-    };
-  }, [profile]);
+  const { hasSong, buySong, removeSong } = useSongLibrary(viewerEmail);
+  const [subscribed, setSubscribed] = React.useState(Boolean(user?.isSubscribed));
+  const [subscriberCount, setSubscriberCount] = React.useState(
+    typeof user?.subscriberCount === "number" ? user.subscriberCount : getBaseSubscriberCount(user?.email),
+  );
+  const [actionError, setActionError] = React.useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState("");
+  const [deletingId, setDeletingId] = React.useState("");
+  const [busyLibraryId, setBusyLibraryId] = React.useState("");
+
+  async function handleDeleteSong(song) {
+    setActionError("");
+    setDeletingId(song.id);
+    try {
+      await requestDeleteSong({ email: user.email, songId: song.id });
+      setConfirmDeleteId("");
+      window.dispatchEvent(new CustomEvent("refresh-profile"));
+      window.dispatchEvent(new CustomEvent("refresh-songs"));
+      window.dispatchEvent(new CustomEvent("refresh-playlists"));
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Could not delete song.");
+    } finally {
+      setDeletingId("");
+    }
+  }
+
+  React.useEffect(() => {
+    setSubscribed(Boolean(user?.isSubscribed));
+    setSubscriberCount(
+      typeof user?.subscriberCount === "number"
+        ? user.subscriberCount
+        : getBaseSubscriberCount(user?.email),
+    );
+  }, [user?.email, user?.isSubscribed, user?.subscriberCount]);
+
+  const onToggleSubscription = React.useCallback(async () => {
+    if (isOwner || !viewerEmail || !user?.email) return;
+    setActionError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          viewerEmail: normalizeEmail(viewerEmail),
+          targetEmail: normalizeEmail(user.email),
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = await res.json().catch(() => null);
+      setSubscribed(Boolean(data?.subscribed));
+      setSubscriberCount(
+        typeof data?.subscriberCount === "number"
+          ? data.subscriberCount
+          : getBaseSubscriberCount(user.email),
+      );
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Action failed.");
+    }
+  }, [isOwner, user?.email, viewerEmail]);
 
   return (
     <div className="homeViewport">
@@ -859,53 +1568,287 @@ function ProfileScreen({
           </div>
         </div>
         <div className="content contentHome">
-          {loading ? (
-            <div className="feedEmpty">Loading profile…</div>
-          ) : user ? (
-            <div className="profileCard">
-              <div className="profileHeader">
-                <img className="profileAvatar" src={user.avatarUrl} alt="" />
-                <div>
-                  <div className="profileName">{user.name}</div>
-                  <div className="profileEmailText">{user.email}</div>
-                </div>
+          <div className="profileCard personalAccountCard">
+            <div className="heroEyebrow">Personal account</div>
+            <div className="personalAccountHeader">
+              <PersonalAvatarPanel
+                user={user}
+                isOwner={isOwner}
+                onChangeAvatar={onChangeAvatar}
+              />
+              <div className="personalAccountNameWrap">
+                <div className="personalAccountName">{formatHandle(user.name)}</div>
+                <div className="personalAccountUnderline" />
+                <div className="profileEmailText">{user.email}</div>
               </div>
-              <div className="sectionTitle">Songs</div>
-              <div className="profileSongList">
-                {(profile.songs || []).map((song) => (
+              <div className="personalAccountSocial">
+                <div className="personalSubscribers">{subscriberCount} subscribers</div>
+                {!isOwner ? (
                   <button
-                    key={song.id}
                     type="button"
-                    className="profileSongItem"
-                    onClick={() => onPlaySong(song, { toggle: song.id === nowPlaying?.id })}
+                    className={`secondaryButton personalSubscribeButton ${subscribed ? "personalSubscribeButtonActive" : ""}`}
+                    onClick={() => {
+                      void onToggleSubscription();
+                    }}
                   >
-                    {song.artworkFileId ? (
-                      <img
-                        className="profileSongArtwork"
-                        src={`${API_BASE}/api/artwork/${song.artworkFileId}`}
-                        alt=""
-                      />
-                    ) : (
-                      <div className="profileSongArtwork profileSongArtworkPlaceholder" />
-                    )}
-                    <div className="profileSongText">
-                      <div className="profileSongTitle">{song.title}</div>
-                      {song.description ? <div className="profileSongDesc">{song.description}</div> : null}
-                    </div>
+                    {subscribed ? "Subscribed" : "Subscribe"}
                   </button>
-                ))}
+                ) : null}
               </div>
             </div>
-          ) : (
-            <div className="feedEmpty">Profile not found.</div>
-          )}
+            {actionError ? <div className="heroAvatarError">{actionError}</div> : null}
+
+            <div className="sectionTitleRow profileSectionRow">
+              <div className="sectionTitle">Songs</div>
+              {isOwner ? (
+                <button
+                  className="glassIconButton"
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent("open-add-song"))}
+                >
+                  +
+                </button>
+              ) : null}
+            </div>
+
+            <div className="profileSongList">
+              {loading ? <div className="emptyState">Loading songs…</div> : null}
+              {!loading && !songs.length ? (
+                <div className="emptyState">
+                  {isOwner ? "No songs yet. Add one with the + button." : "No songs on this profile yet."}
+                </div>
+              ) : null}
+              {!loading
+                ? songs.map((song) => {
+                    const inLibrary = hasSong(song);
+                    const libraryBusy = busyLibraryId === song.id;
+                    const disabled = isOwner || libraryBusy;
+                    const confirming = confirmDeleteId === song.id;
+                    return (
+                      <div key={song.id} className="personalSongRow">
+                        <button
+                          type="button"
+                          className="personalSongMain"
+                          onClick={() => onPlaySong(song, { toggle: song.id === nowPlaying?.id })}
+                        >
+                          {song.artworkFileId ? (
+                            <img
+                              className="profileSongArtwork"
+                              src={`${API_BASE}/api/artwork/${song.artworkFileId}`}
+                              alt=""
+                            />
+                          ) : (
+                            <div className="profileSongArtwork profileSongArtworkPlaceholder" />
+                          )}
+                          <div className="profileSongText">
+                            <div className="profileSongTitle">{song.title}</div>
+                            {song.description ? <div className="profileSongDesc">{song.description}</div> : null}
+                            {Array.isArray(song.tags) && song.tags.length ? (
+                              <div className="profileSongTagRow">
+                                {song.tags.map((tag) => (
+                                  <span key={tag} className="profileSongTagChip">
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        </button>
+                        {isOwner && confirming ? (
+                          <div className="personalSongDeleteConfirm">
+                            <button
+                              type="button"
+                              className="secondaryButton dangerButton"
+                              disabled={deletingId === song.id}
+                              onClick={() => void handleDeleteSong(song)}
+                            >
+                              {deletingId === song.id ? "Deleting…" : "Confirm delete"}
+                            </button>
+                            <button
+                              type="button"
+                              className="secondaryButton"
+                              disabled={deletingId === song.id}
+                              onClick={() => setConfirmDeleteId("")}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="personalSongActions">
+                            <button
+                              type="button"
+                              className={`secondaryButton personalBuyButton ${
+                                isOwner ? "personalBuyButtonDisabled" : ""
+                              } ${inLibrary ? "personalBuyButtonInLibrary" : ""}`}
+                              disabled={disabled}
+                              title={
+                                !isOwner && inLibrary ? "Click to remove from your library" : undefined
+                              }
+                              onClick={() => {
+                                if (isOwner || libraryBusy) return;
+                                setActionError("");
+                                setBusyLibraryId(song.id);
+                                const action = inLibrary ? removeSong(song) : buySong(song);
+                                void action
+                                  .catch((e) => {
+                                    setActionError(
+                                      e instanceof Error ? e.message : "Action failed.",
+                                    );
+                                  })
+                                  .finally(() => setBusyLibraryId(""));
+                              }}
+                            >
+                              {isOwner
+                                ? "Owned"
+                                : libraryBusy
+                                  ? inLibrary
+                                    ? "Removing…"
+                                    : "Adding…"
+                                  : inLibrary
+                                    ? "In library"
+                                    : "Buy"}
+                            </button>
+                            {isOwner ? (
+                              <button
+                                type="button"
+                                className="secondaryButton dangerButtonOutline"
+                                aria-label={`Delete ${song.title}`}
+                                onClick={() => setConfirmDeleteId(song.id)}
+                              >
+                                Delete
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                : null}
+            </div>
+          </div>
         </div>
+        {isOwner ? <AddSongModal email={user.email} /> : null}
       </div>
     </div>
   );
 }
 
-function NowPlayingDock({ song, onPlaySong, onClear, audioRef }) {
+function ProfileScreen({
+  email,
+  viewerEmail,
+  onBack,
+  nowPlaying,
+  onPlaySong,
+  onChangeAvatar,
+}) {
+  const { profile, loading } = useUserProfile(email, viewerEmail);
+  const user = React.useMemo(() => {
+    if (!profile || typeof profile !== "object") return null;
+    return normalizeUser(profile);
+  }, [profile]);
+
+  if (loading) {
+    return (
+      <div className="homeViewport">
+        <div className="page pageHome pageProfile">
+          <div className="topBar topBarHome">
+            <div className="topBarHomeInner">
+              <button type="button" className="topNavTab topNavTabActive" onClick={onBack}>
+                Back
+              </button>
+            </div>
+          </div>
+          <div className="content contentHome">
+            <div className="feedEmpty">Loading profile…</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="homeViewport">
+        <div className="page pageHome pageProfile">
+          <div className="topBar topBarHome">
+            <div className="topBarHomeInner">
+              <button type="button" className="topNavTab topNavTabActive" onClick={onBack}>
+                Back
+              </button>
+            </div>
+          </div>
+          <div className="content contentHome">
+            <div className="feedEmpty">Profile not found.</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <PersonalAccountLayout
+      viewerEmail={viewerEmail}
+      user={user}
+      songs={Array.isArray(profile?.songs) ? profile.songs : []}
+      loading={false}
+      isOwner={normalizeEmail(viewerEmail) === user.email}
+      onBack={onBack}
+      nowPlaying={nowPlaying}
+      onPlaySong={onPlaySong}
+      onChangeAvatar={onChangeAvatar}
+    />
+  );
+}
+
+function AccountScreen({
+  viewerEmail,
+  user,
+  onBack,
+  nowPlaying,
+  onPlaySong,
+  onChangeAvatar,
+}) {
+  const { profile, loading } = useUserProfile(user.email, viewerEmail);
+  const resolvedUser = React.useMemo(
+    () => normalizeUser(profile && typeof profile === "object" ? profile : user),
+    [profile, user],
+  );
+  const songs = Array.isArray(profile?.songs) ? profile.songs : [];
+
+  return (
+    <PersonalAccountLayout
+      viewerEmail={viewerEmail}
+      user={resolvedUser || user}
+      songs={songs}
+      loading={loading}
+      isOwner
+      onBack={onBack}
+      nowPlaying={nowPlaying}
+      onPlaySong={onPlaySong}
+      onChangeAvatar={onChangeAvatar}
+    />
+  );
+}
+
+function NowPlayingDock({
+  song,
+  onPlaySong,
+  onClear,
+  onSkipNext,
+  audioRef,
+  nextInQueue = null,
+  queueCount = 0,
+  queue = [],
+  onMoveQueueItem,
+  onRemoveQueueItem,
+  onPlayQueueItem,
+}) {
+  const [queueOpen, setQueueOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!song) setQueueOpen(false);
+  }, [song]);
+
   if (!song) return null;
   return (
     <div className="nowPlayingDock">
@@ -918,6 +1861,12 @@ function NowPlayingDock({ song, onPlaySong, onClear, audioRef }) {
       </button>
       <div className="nowPlayingMeta">
         <div className="nowPlayingTitle">{song.title}</div>
+        {nextInQueue ? (
+          <div className="nowPlayingNext">
+            Next: {nextInQueue.title}
+            {queueCount > 1 ? ` (+${queueCount - 1})` : ""}
+          </div>
+        ) : null}
         <audio
           ref={audioRef}
           className="nowPlayingAudio"
@@ -926,9 +1875,127 @@ function NowPlayingDock({ song, onPlaySong, onClear, audioRef }) {
           src={`${API_BASE}/api/audio/${song.audioFileId}`}
         />
       </div>
-      <button type="button" className="nowPlayingClose" onClick={onClear} aria-label="Close">
-        ×
-      </button>
+      <div className="nowPlayingControls">
+        <button
+          type="button"
+          className="nowPlayingQueueBtn"
+          onClick={() => setQueueOpen(true)}
+          aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
+          title="Show queue"
+        >
+          ☰
+          {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="nowPlayingSkip"
+          onClick={() => onSkipNext?.()}
+          disabled={queueCount === 0}
+          aria-label={
+            nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"
+          }
+          title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
+        >
+          ⏭
+        </button>
+        <button type="button" className="nowPlayingClose" onClick={onClear} aria-label="Close">
+          ×
+        </button>
+      </div>
+      {queueOpen ? (
+        <ModalPortal>
+          <div className="modalBackdrop" onClick={() => setQueueOpen(false)}>
+            <div
+              className="modalCard queueWindowCard"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="playlistWindowHeader">
+                <div className="playlistContentsTitle">
+                  Queue{queue.length ? ` (${queue.length})` : ""}
+                </div>
+                <button
+                  type="button"
+                  className="secondaryButton playlistWindowClose"
+                  onClick={() => setQueueOpen(false)}
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="queueNowRow">
+                <div className="queueArtwork" aria-hidden="true">
+                  {song.artworkFileId ? (
+                    <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
+                  ) : (
+                    <div className="queueArtworkPlaceholder" />
+                  )}
+                </div>
+                <div className="queueNowMeta">
+                  <div className="queueNowLabel">Now playing</div>
+                  <div className="queueItemTitle">{song.title}</div>
+                </div>
+              </div>
+
+              {!queue.length ? (
+                <div className="mutedText">
+                  Queue is empty. Use “Add to queue” from a song’s ••• menu.
+                </div>
+              ) : (
+                <div className="queueList">
+                  {queue.map((item, index) => (
+                    <div className="queueItem" key={`${item.id}-${index}`}>
+                      <button
+                        type="button"
+                        className="queueItemMain"
+                        onClick={() => onPlayQueueItem?.(index)}
+                        title="Play now"
+                      >
+                        <span className="queueItemIndex">{index + 1}</span>
+                        <span className="queueArtwork" aria-hidden="true">
+                          {item.artworkFileId ? (
+                            <img src={`${API_BASE}/api/artwork/${item.artworkFileId}`} alt="" />
+                          ) : (
+                            <span className="queueArtworkPlaceholder" />
+                          )}
+                        </span>
+                        <span className="queueItemTitle">{item.title}</span>
+                      </button>
+                      <div className="queueItemActions">
+                        <button
+                          type="button"
+                          className="queueMiniBtn"
+                          onClick={() => onMoveQueueItem?.(index, -1)}
+                          disabled={index === 0}
+                          aria-label="Move up"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          className="queueMiniBtn"
+                          onClick={() => onMoveQueueItem?.(index, 1)}
+                          disabled={index === queue.length - 1}
+                          aria-label="Move down"
+                        >
+                          ▼
+                        </button>
+                        <button
+                          type="button"
+                          className="queueMiniBtn queueMiniBtnRemove"
+                          onClick={() => onRemoveQueueItem?.(index)}
+                          aria-label="Remove from queue"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </ModalPortal>
+      ) : null}
     </div>
   );
 }
@@ -937,6 +2004,7 @@ function AddSongModal({ email }) {
   const [open, setOpen] = React.useState(false);
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
+  const [tags, setTags] = React.useState("");
   const [artwork, setArtwork] = React.useState(null);
   const [audio, setAudio] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -948,6 +2016,7 @@ function AddSongModal({ email }) {
       setError("");
       setTitle("");
       setDescription("");
+      setTags("");
       setArtwork(null);
       setAudio(null);
     }
@@ -972,6 +2041,7 @@ function AddSongModal({ email }) {
       fd.set("email", email);
       fd.set("title", title.trim());
       fd.set("description", description.trim());
+      fd.set("tags", tags.trim());
       if (artwork) fd.set("artwork", artwork);
       fd.set("audio", audio);
       const res = await fetch(`${API_BASE}/api/songs`, { method: "POST", body: fd });
@@ -989,6 +2059,7 @@ function AddSongModal({ email }) {
 
   if (!open) return null;
   return (
+    <ModalPortal>
     <div className="modalBackdrop" onClick={() => setOpen(false)}>
       <div className="modalCard" onClick={(e) => e.stopPropagation()}>
         <div className="modalTitle">Add song</div>
@@ -998,6 +2069,13 @@ function AddSongModal({ email }) {
           </Field>
           <Field label="Description">
             <textarea placeholder="Short description" value={description} onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+          <Field label="Tags">
+            <input
+              placeholder="#chill #lofi #demo"
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+            />
           </Field>
           <Field label="Artwork">
             <input type="file" accept="image/*" onChange={(e) => setArtwork(e.target.files?.[0] || null)} />
@@ -1017,44 +2095,873 @@ function AddSongModal({ email }) {
         </form>
       </div>
     </div>
+    </ModalPortal>
   );
 }
 
 function SongArea({ email, onPlaySong }) {
-  const { songs, loading } = useSongs(email);
+  const { songs, loading, reload } = useSongs(email);
+  const { hasSong, buySong, removeSong } = useSongLibrary(email);
+  const [busySongId, setBusySongId] = React.useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState("");
+  const [deletingId, setDeletingId] = React.useState("");
+  const [error, setError] = React.useState("");
+
+  async function handleDelete(song) {
+    setError("");
+    setDeletingId(song.id);
+    try {
+      await requestDeleteSong({ email, songId: song.id });
+      setConfirmDeleteId("");
+      await reload();
+      window.dispatchEvent(new CustomEvent("refresh-songs"));
+      window.dispatchEvent(new CustomEvent("refresh-playlists"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete song.");
+    } finally {
+      setDeletingId("");
+    }
+  }
 
   if (loading) return <div className="emptyState">Loading…</div>;
   if (!songs.length) return <div className="emptyState">No songs yet.</div>;
 
   return (
     <div className="songMiniList">
-      {songs.map((s) => (
+      {error ? <div className="heroAvatarError">{error}</div> : null}
+      {songs.map((s) => {
+        const inLibrary = hasSong(s);
+        const confirming = confirmDeleteId === s.id;
+        return (
+          <div key={s.id} className="songLibraryRow">
+            <button
+              type="button"
+              className="songMiniItem songMiniMainButton"
+              onClick={() => onPlaySong(s, { toggle: true })}
+            >
+              <div className="songMiniThumb" aria-hidden="true">
+                {s.artworkFileId ? (
+                  <img src={`${API_BASE}/api/artwork/${s.artworkFileId}`} alt="" />
+                ) : (
+                  <div className="songMiniThumbPlaceholder" />
+                )}
+              </div>
+              <div className="songMiniTitle">{s.title}</div>
+            </button>
+            <div className="songLibraryActions">
+              {confirming ? (
+                <>
+                  <button
+                    type="button"
+                    className="secondaryButton dangerButton"
+                    disabled={deletingId === s.id}
+                    onClick={() => void handleDelete(s)}
+                  >
+                    {deletingId === s.id ? "Deleting…" : "Confirm delete"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondaryButton"
+                    disabled={deletingId === s.id}
+                    onClick={() => setConfirmDeleteId("")}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={`secondaryButton libraryAddButton ${
+                      inLibrary ? "libraryAddButtonInLibrary" : ""
+                    }`}
+                    disabled={busySongId === s.id}
+                    title={inLibrary ? "Click to remove from your library" : undefined}
+                    onClick={() => {
+                      setError("");
+                      setBusySongId(s.id);
+                      const action = inLibrary ? removeSong(s) : buySong(s);
+                      void action
+                        .catch((e) => {
+                          setError(
+                            e instanceof Error
+                              ? e.message
+                              : inLibrary
+                                ? "Could not remove song."
+                                : "Could not add song.",
+                          );
+                        })
+                        .finally(() => {
+                          setBusySongId("");
+                        });
+                    }}
+                  >
+                    {busySongId === s.id
+                      ? inLibrary
+                        ? "Removing…"
+                        : "Adding…"
+                      : inLibrary
+                        ? "In library"
+                        : "Add to library"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondaryButton dangerButtonOutline"
+                    aria-label={`Delete ${s.title}`}
+                    onClick={() => setConfirmDeleteId(s.id)}
+                  >
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function useLongPress(onLongPress, { delay = 480 } = {}) {
+  const timerRef = React.useRef(null);
+  const firedRef = React.useRef(false);
+
+  const clearTimer = React.useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const start = React.useCallback(() => {
+    firedRef.current = false;
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      firedRef.current = true;
+      onLongPress();
+    }, delay);
+  }, [clearTimer, delay, onLongPress]);
+
+  const cancel = React.useCallback(() => {
+    clearTimer();
+  }, [clearTimer]);
+
+  const onClickCapture = React.useCallback((e) => {
+    if (firedRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      firedRef.current = false;
+    }
+  }, []);
+
+  return {
+    onPointerDown: start,
+    onPointerUp: cancel,
+    onPointerLeave: cancel,
+    onPointerCancel: cancel,
+    onContextMenu: (e) => e.preventDefault(),
+    onClickCapture,
+  };
+}
+
+// "Add to playlist" button that expands into a tappable list of every playlist.
+// `onAdd(playlistId)` should return a promise.
+function PlaylistPickerButton({ playlists = [], onAdd }) {
+  const [open, setOpen] = React.useState(false);
+  const [busyId, setBusyId] = React.useState("");
+  const [doneName, setDoneName] = React.useState("");
+  const [error, setError] = React.useState("");
+
+  async function pick(playlist) {
+    if (busyId) return;
+    setBusyId(playlist.id);
+    setError("");
+    try {
+      await onAdd(playlist.id);
+      setDoneName(playlist.name);
+      setOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add song.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  return (
+    <div className="playlistPicker">
+      <button
+        type="button"
+        className="secondaryButton playlistPickerToggle"
+        onClick={() => {
+          setDoneName("");
+          setError("");
+          setOpen((v) => !v);
+        }}
+      >
+        Add to playlist <span aria-hidden="true">{open ? "▲" : "▾"}</span>
+      </button>
+      {doneName ? (
+        <div className="playlistPickerDone">Added to “{doneName}” ✓</div>
+      ) : null}
+      {error ? <div className="error">{error}</div> : null}
+      {open ? (
+        playlists.length ? (
+          <div className="playlistPickerList">
+            {playlists.map((playlist) => (
+              <button
+                key={playlist.id}
+                type="button"
+                className="playlistPickerItem"
+                disabled={Boolean(busyId)}
+                onClick={() => void pick(playlist)}
+              >
+                <span className="playlistPickerItemName">{playlist.name}</span>
+                <span className="playlistPickerItemCount">
+                  {busyId === playlist.id
+                    ? "Adding…"
+                    : Array.isArray(playlist.songIds)
+                      ? playlist.songIds.length
+                      : 0}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="mutedText">Create a playlist first.</div>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+function LibrarySongRow({
+  song,
+  playlists,
+  isMenuOpen,
+  onPlaySong,
+  onAddToQueue,
+  onToggleMenu,
+  onOpenMenu,
+  onCloseMenu,
+  onAddToPlaylist,
+}) {
+  const longPress = useLongPress(onOpenMenu);
+
+  return (
+    <div className="songLibraryRow">
+      <div className="songLibraryCard">
         <button
-          key={s.id}
           type="button"
-          className="songMiniItem"
-          onClick={() => onPlaySong(s, { toggle: true })}
+          className="songMiniItem songLibraryItem"
+          onClick={() => onPlaySong(song, { toggle: true })}
+          {...longPress}
         >
           <div className="songMiniThumb" aria-hidden="true">
-            {s.artworkFileId ? (
-              <img src={`${API_BASE}/api/artwork/${s.artworkFileId}`} alt="" />
+            {song.artworkFileId ? (
+              <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
             ) : (
               <div className="songMiniThumbPlaceholder" />
             )}
           </div>
-          <div className="songMiniTitle">{s.title}</div>
+          <div className="songMiniMeta">
+            <div className="songMiniTitle">{song.title}</div>
+            <div className="songMiniOwner">
+              {formatHandle(song.ownerName || song.ownerEmail || "user")}
+            </div>
+          </div>
         </button>
-      ))}
+        <button
+          type="button"
+          className="secondaryButton songMenuTrigger"
+          onClick={onToggleMenu}
+          aria-label="Song options"
+        >
+          ...
+        </button>
+      </div>
+      {isMenuOpen ? (
+        <ModalPortal>
+        <div className="modalBackdrop" onClick={onCloseMenu}>
+          <div className="modalCard songOptionsWindow" onClick={(e) => e.stopPropagation()}>
+            <div className="songOptionsHeader">
+              <div className="songMiniThumb" aria-hidden="true">
+                {song.artworkFileId ? (
+                  <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
+                ) : (
+                  <div className="songMiniThumbPlaceholder" />
+                )}
+              </div>
+              <div className="songMiniMeta">
+                <div className="songMiniTitle">{song.title}</div>
+                <div className="songMiniOwner">
+                  {formatHandle(song.ownerName || song.ownerEmail || "user")}
+                </div>
+              </div>
+            </div>
+            <div className="songOptionsTitle">Options</div>
+            <button
+              type="button"
+              className="secondaryButton songOptionsQueueButton"
+              disabled={!song.audioFileId}
+              onClick={() => {
+                onAddToQueue?.(song);
+                onCloseMenu();
+              }}
+            >
+              ▶ Add to queue
+            </button>
+            <PlaylistPickerButton playlists={playlists} onAdd={onAddToPlaylist} />
+            <div className="modalActions">
+              <button type="button" className="secondaryButton" onClick={onCloseMenu}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      ) : null}
     </div>
+  );
+}
+
+const LIKED_PLAYLIST_ID = "__liked__";
+
+function LibraryArea({
+  songs,
+  loading,
+  playlists,
+  playlistsLoading,
+  likedSongs = [],
+  likedLoading = false,
+  allSongs = [],
+  allSongsLoading = false,
+  onPlaySong,
+  onAddToQueue,
+  onPlayFromList,
+  onCreatePlaylist,
+  onAddSongToPlaylist,
+}) {
+  const [draftName, setDraftName] = React.useState("");
+  const [busyCreate, setBusyCreate] = React.useState(false);
+  const [openMenuSongId, setOpenMenuSongId] = React.useState("");
+  const [openPlaylistId, setOpenPlaylistId] = React.useState("");
+  const [playlistsIndexOpen, setPlaylistsIndexOpen] = React.useState(false);
+  const [playlistFromIndex, setPlaylistFromIndex] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  React.useEffect(() => {
+    if (!Array.isArray(playlists) || !playlists.length) {
+      setOpenMenuSongId("");
+    }
+  }, [playlists]);
+
+  async function handleCreatePlaylist() {
+    setError("");
+    setBusyCreate(true);
+    try {
+      const created = await onCreatePlaylist(draftName);
+      setDraftName("");
+      if (created?.id) setOpenPlaylistId(created.id);
+      setOpenMenuSongId("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not create playlist.");
+    } finally {
+      setBusyCreate(false);
+    }
+  }
+
+  function closePlaylistWindow() {
+    setOpenPlaylistId("");
+    if (playlistFromIndex) {
+      setPlaylistFromIndex(false);
+      setPlaylistsIndexOpen(true);
+    }
+  }
+
+  const isLikedView = openPlaylistId === LIKED_PLAYLIST_ID;
+
+  const openPlaylist = React.useMemo(
+    () =>
+      isLikedView ? null : playlists.find((playlist) => playlist.id === openPlaylistId) || null,
+    [isLikedView, openPlaylistId, playlists],
+  );
+
+  const openPlaylistSongs = React.useMemo(() => {
+    if (isLikedView) return likedSongs;
+    if (!openPlaylist || !Array.isArray(openPlaylist.songIds)) return [];
+    const ids = new Set(openPlaylist.songIds);
+    return allSongs.filter((song) => ids.has(song.id));
+  }, [isLikedView, likedSongs, openPlaylist, allSongs]);
+
+  return (
+    <div className="librarySection">
+      <div className="sectionTitleRow">
+        <div className="sectionTitle">My library</div>
+        <button
+          type="button"
+          className="secondaryButton libraryCreateButton"
+          onClick={() => {
+            void handleCreatePlaylist();
+          }}
+          disabled={busyCreate}
+        >
+          {busyCreate ? "Creating…" : "Create playlist"}
+        </button>
+      </div>
+
+      <div className="libraryCreateRow">
+        <input
+          className="libraryPlaylistInput"
+          placeholder="Playlist name"
+          value={draftName}
+          onChange={(e) => setDraftName(e.target.value)}
+        />
+      </div>
+
+      <div className="libraryPlaylistSummary">
+        <button
+          type="button"
+          className={`playlistChip playlistChipLiked ${isLikedView ? "playlistChipActive" : ""}`}
+          onClick={() => setOpenPlaylistId(LIKED_PLAYLIST_ID)}
+        >
+          <span className="playlistChipIcon">♥</span> Liked ({likedSongs.length})
+          <span className="playlistChipEnter" aria-hidden="true">→</span>
+        </button>
+        <button
+          type="button"
+          className={`playlistChip ${playlistsIndexOpen ? "playlistChipActive" : ""}`}
+          onClick={() => setPlaylistsIndexOpen(true)}
+        >
+          Playlists ({playlists.length})
+          <span className="playlistChipEnter" aria-hidden="true">→</span>
+        </button>
+      </div>
+
+      {error ? <div className="heroAvatarError">{error}</div> : null}
+      {loading ? <div className="emptyState">Loading…</div> : null}
+      {!loading && !songs.length ? <div className="emptyState">No owned songs in your library yet.</div> : null}
+
+      {!loading && songs.length ? (
+        <div className="songMiniList songLibraryList">
+          {songs.map((song) => (
+            <LibrarySongRow
+              key={song.id}
+              song={song}
+              playlists={playlists}
+              isMenuOpen={openMenuSongId === song.id}
+              onPlaySong={onPlaySong}
+              onAddToQueue={onAddToQueue}
+              onToggleMenu={() =>
+                setOpenMenuSongId((prev) => (prev === song.id ? "" : song.id))
+              }
+              onOpenMenu={() => setOpenMenuSongId(song.id)}
+              onCloseMenu={() => setOpenMenuSongId("")}
+              onAddToPlaylist={(playlistId) => onAddSongToPlaylist(playlistId, song.id)}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {playlistsIndexOpen ? (
+        <ModalPortal>
+        <div className="modalBackdrop" onClick={() => setPlaylistsIndexOpen(false)}>
+          <div className="modalCard playlistWindowCard" onClick={(e) => e.stopPropagation()}>
+            <div className="playlistWindowHeader">
+              <div className="playlistContentsTitle">Playlists</div>
+              <button
+                type="button"
+                className="secondaryButton playlistWindowClose"
+                onClick={() => setPlaylistsIndexOpen(false)}
+              >
+                ← Back
+              </button>
+            </div>
+            {playlistsLoading ? (
+              <div className="mutedText">Loading playlists…</div>
+            ) : !playlists.length ? (
+              <div className="mutedText">Create your first playlist to organize songs.</div>
+            ) : (
+              <div className="playlistContentsList">
+                {playlists.map((playlist) => (
+                  <button
+                    key={playlist.id}
+                    type="button"
+                    className="playlistChip playlistIndexItem"
+                    onClick={() => {
+                      setOpenPlaylistId(playlist.id);
+                      setPlaylistFromIndex(true);
+                      setPlaylistsIndexOpen(false);
+                    }}
+                  >
+                    <span className="playlistIndexItemName">{playlist.name}</span>
+                    <span className="playlistIndexItemCount">
+                      {Array.isArray(playlist.songIds) ? playlist.songIds.length : 0}
+                    </span>
+                    <span className="playlistChipEnter" aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        </ModalPortal>
+      ) : null}
+
+      {openPlaylist || isLikedView ? (
+        <ModalPortal>
+        <div className="modalBackdrop" onClick={closePlaylistWindow}>
+          <div className="modalCard playlistWindowCard" onClick={(e) => e.stopPropagation()}>
+            <div className="playlistWindowHeader">
+              <div className="playlistContentsTitle">
+                {isLikedView ? "♥ Liked" : openPlaylist.name}
+              </div>
+              <button
+                type="button"
+                className="secondaryButton playlistWindowClose"
+                onClick={closePlaylistWindow}
+              >
+                ← Back
+              </button>
+            </div>
+            {isLikedView && likedLoading ? (
+              <div className="mutedText">Loading liked songs…</div>
+            ) : !isLikedView && allSongsLoading ? (
+              <div className="mutedText">Loading playlist…</div>
+            ) : !openPlaylistSongs.length ? (
+              <div className="mutedText">
+                {isLikedView ? "You haven't liked any songs yet." : "This playlist is empty."}
+              </div>
+            ) : (
+              <div className="playlistContentsList">
+                {openPlaylistSongs.map((song, songIndex) => (
+                  <button
+                    key={song.id}
+                    type="button"
+                    className="songMiniItem playlistContentsItem"
+                    onClick={() =>
+                      onPlayFromList
+                        ? onPlayFromList(openPlaylistSongs, songIndex)
+                        : onPlaySong(song, { toggle: true })
+                    }
+                  >
+                    <div className="songMiniThumb" aria-hidden="true">
+                      {song.artworkFileId ? (
+                        <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
+                      ) : (
+                        <div className="songMiniThumbPlaceholder" />
+                      )}
+                    </div>
+                    <div className="songMiniMeta">
+                      <div className="songMiniTitle">{song.title}</div>
+                      <div className="songMiniOwner">
+                        {formatHandle(song.ownerName || song.ownerEmail || "user")}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        </ModalPortal>
+      ) : null}
+    </div>
+  );
+}
+
+function SearchResultSong({ song, onPlay, onAddToQueue }) {
+  return (
+    <div className="searchResultRow">
+      <button
+        type="button"
+        className="songMiniItem playlistContentsItem searchResultPlay"
+        onClick={() => onPlay(song)}
+      >
+        <div className="songMiniThumb" aria-hidden="true">
+          {song.artworkFileId ? (
+            <img src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
+          ) : (
+            <div className="songMiniThumbPlaceholder" />
+          )}
+        </div>
+        <div className="songMiniMeta">
+          <div className="songMiniTitle">{song.title}</div>
+          <div className="songMiniOwner">
+            {formatHandle(song.ownerName || song.ownerEmail || "user")}
+          </div>
+        </div>
+      </button>
+      {onAddToQueue ? (
+        <button
+          type="button"
+          className="secondaryButton searchResultQueue"
+          title="Add to queue"
+          aria-label={`Add ${song.title} to queue`}
+          disabled={!song.audioFileId}
+          onClick={() => onAddToQueue(song)}
+        >
+          ＋
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function SearchOverlay({
+  viewerEmail,
+  onPlaySong,
+  onAddToQueue,
+  onPlayFromList,
+  onOpenProfile,
+  onClose,
+}) {
+  const [query, setQuery] = React.useState("");
+  const [results, setResults] = React.useState({ artists: [], songs: [], playlists: [] });
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [expandedPlaylistId, setExpandedPlaylistId] = React.useState("");
+  const { songs: allSongs } = useAllSongs();
+
+  React.useEffect(() => {
+    const term = query.trim();
+    if (!term) {
+      setResults({ artists: [], songs: [], playlists: [] });
+      setLoading(false);
+      setError("");
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const handle = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/search?q=${encodeURIComponent(term)}&viewerEmail=${encodeURIComponent(
+            viewerEmail || "",
+          )}`,
+        );
+        if (!res.ok) throw new Error(await readErrorMessage(res));
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        setResults({
+          artists: Array.isArray(data?.artists) ? data.artists : [],
+          songs: Array.isArray(data?.songs) ? data.songs : [],
+          playlists: Array.isArray(data?.playlists) ? data.playlists : [],
+        });
+        setError("");
+      } catch (e) {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : "Search failed.");
+        setResults({ artists: [], songs: [], playlists: [] });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
+  }, [query, viewerEmail]);
+
+  React.useEffect(() => {
+    function onKey(e) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const songsById = React.useMemo(() => {
+    const map = new Map();
+    for (const song of allSongs) map.set(song.id, song);
+    return map;
+  }, [allSongs]);
+
+  function playAndClose(song) {
+    onPlaySong(song, { toggle: true });
+    onClose();
+  }
+
+  function playListAndClose(list, index) {
+    if (onPlayFromList) onPlayFromList(list, index);
+    else onPlaySong(list[index], { toggle: true });
+    onClose();
+  }
+
+  function openProfileAndClose(email) {
+    if (email && onOpenProfile) onOpenProfile(email);
+    onClose();
+  }
+
+  const term = query.trim();
+  const hasResults =
+    results.artists.length || results.songs.length || results.playlists.length;
+
+  return (
+    <ModalPortal>
+    <div className="modalBackdrop searchBackdrop" onClick={onClose}>
+      <div className="modalCard searchCard" onClick={(e) => e.stopPropagation()}>
+        <div className="searchHeader">
+          <div className="searchInputWrap">
+            <span className="searchInputIcon" aria-hidden="true">⌕</span>
+            <input
+              className="searchInput"
+              placeholder="Search songs, playlists, artists…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              autoFocus
+            />
+          </div>
+          <button
+            type="button"
+            className="secondaryButton playlistWindowClose"
+            onClick={onClose}
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="searchResults">
+          {!term ? (
+            <div className="mutedText">
+              Find any song, playlist, or artist across the app.
+            </div>
+          ) : null}
+          {loading ? <div className="mutedText">Searching…</div> : null}
+          {error ? <div className="heroAvatarError">{error}</div> : null}
+          {!loading && !error && term && !hasResults ? (
+            <div className="mutedText">No matches for “{term}”.</div>
+          ) : null}
+
+          {results.artists.length ? (
+            <div className="searchGroup">
+              <div className="searchGroupTitle">Artists</div>
+              <div className="playlistContentsList">
+                {results.artists.map((artist) => (
+                  <button
+                    key={artist.email}
+                    type="button"
+                    className="songMiniItem playlistContentsItem"
+                    onClick={() => openProfileAndClose(artist.email)}
+                  >
+                    <div className="songMiniThumb searchArtistThumb" aria-hidden="true">
+                      {artist.avatarUrl ? (
+                        <img src={artist.avatarUrl} alt="" />
+                      ) : (
+                        <div className="songMiniThumbPlaceholder" />
+                      )}
+                    </div>
+                    <div className="songMiniMeta">
+                      <div className="songMiniTitle">
+                        {formatHandle(artist.name || artist.email || "user")}
+                      </div>
+                      <div className="songMiniOwner">
+                        {typeof artist.songCount === "number" ? artist.songCount : 0}
+                        {artist.songCount === 1 ? " song" : " songs"} · View profile
+                      </div>
+                    </div>
+                    <span className="playlistChipEnter" aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {results.songs.length ? (
+            <div className="searchGroup">
+              <div className="searchGroupTitle">Songs</div>
+              <div className="playlistContentsList">
+                {results.songs.map((song) => (
+                  <SearchResultSong
+                    key={song.id}
+                    song={song}
+                    onPlay={playAndClose}
+                    onAddToQueue={onAddToQueue}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {results.playlists.length ? (
+            <div className="searchGroup">
+              <div className="searchGroupTitle">Playlists</div>
+              <div className="playlistContentsList">
+                {results.playlists.map((playlist) => {
+                  const expanded = expandedPlaylistId === playlist.id;
+                  const playlistSongs = (playlist.songIds || [])
+                    .map((id) => songsById.get(id))
+                    .filter(Boolean);
+                  return (
+                    <div key={playlist.id} className="searchPlaylist">
+                      <button
+                        type="button"
+                        className="playlistChip playlistIndexItem"
+                        onClick={() =>
+                          setExpandedPlaylistId((prev) =>
+                            prev === playlist.id ? "" : playlist.id,
+                          )
+                        }
+                      >
+                        <span className="playlistIndexItemName">
+                          {playlist.name}
+                          <span className="searchPlaylistOwner">
+                            {" · "}
+                            {formatHandle(playlist.ownerName || playlist.ownerEmail || "user")}
+                          </span>
+                        </span>
+                        <span className="playlistIndexItemCount">
+                          {typeof playlist.songCount === "number"
+                            ? playlist.songCount
+                            : (playlist.songIds || []).length}
+                        </span>
+                        <span className="playlistChipEnter" aria-hidden="true">
+                          {expanded ? "▾" : "▸"}
+                        </span>
+                      </button>
+                      {expanded ? (
+                        playlistSongs.length ? (
+                          <div className="playlistContentsList searchPlaylistSongs">
+                            {playlistSongs.map((song, songIndex) => (
+                              <SearchResultSong
+                                key={song.id}
+                                song={song}
+                                onPlay={() => playListAndClose(playlistSongs, songIndex)}
+                                onAddToQueue={onAddToQueue}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="mutedText searchPlaylistSongs">
+                            This playlist is empty.
+                          </div>
+                        )
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+    </ModalPortal>
   );
 }
 
 export default function App() {
   const [session, setSession] = React.useState(() => readSession());
-  const [screen, setScreen] = React.useState("home");
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [screen, setScreen] = React.useState("for-you");
   const [profileEmail, setProfileEmail] = React.useState("");
   const [nowPlaying, setNowPlaying] = React.useState(null);
+  const [queue, setQueue] = React.useState([]);
   const audioRef = React.useRef(null);
+  const queueRef = React.useRef([]);
+
+  React.useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
 
   const onPlaySong = React.useCallback(
     (song, options) => {
@@ -1071,17 +2978,106 @@ export default function App() {
     [nowPlaying],
   );
 
+  const onAddToQueue = React.useCallback(
+    (song) => {
+      if (!song || typeof song !== "object" || !song.audioFileId) return;
+      if (!nowPlaying) {
+        setNowPlaying(song);
+        return;
+      }
+      // No length limit and duplicates are allowed — queue as many songs
+      // (including repeats) as you like.
+      setQueue((prev) => [...prev, song]);
+    },
+    [nowPlaying],
+  );
+
   const onClearNowPlaying = React.useCallback(() => {
     const audio = audioRef.current;
     if (audio && !audio.paused) audio.pause();
     setNowPlaying(null);
+    setQueue([]);
+  }, []);
+
+  const playNextInQueue = React.useCallback(() => {
+    const pending = queueRef.current;
+    if (!pending.length) return false;
+    const [next, ...rest] = pending;
+    setQueue(rest);
+    setNowPlaying(next);
+    return true;
+  }, []);
+
+  const moveQueueItem = React.useCallback((index, direction) => {
+    setQueue((prev) => {
+      const target = index + direction;
+      if (index < 0 || index >= prev.length || target < 0 || target >= prev.length) {
+        return prev;
+      }
+      const next = prev.slice();
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }, []);
+
+  const removeQueueItem = React.useCallback((index) => {
+    setQueue((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
+  const playQueueItem = React.useCallback((index) => {
+    const pending = queueRef.current;
+    if (index < 0 || index >= pending.length) return;
+    setNowPlaying(pending[index]);
+    setQueue(pending.filter((_, i) => i !== index));
+  }, []);
+
+  // Play a song from a list (playlist / liked) and queue everything after it.
+  const playFromList = React.useCallback((songs, startIndex = 0) => {
+    if (!Array.isArray(songs) || !songs.length) return;
+    const idx = Math.max(0, Math.min(startIndex, songs.length - 1));
+    const target = songs[idx];
+    if (!target || !target.audioFileId) return;
+    setNowPlaying(target);
+    setQueue(songs.slice(idx + 1).filter((s) => s && s.audioFileId));
   }, []);
 
   React.useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !nowPlaying?.audioFileId) return;
     void audio.play();
-  }, [nowPlaying?.audioFileId]);
+
+    function handleEnded() {
+      playNextInQueue();
+    }
+    audio.addEventListener("ended", handleEnded);
+    return () => audio.removeEventListener("ended", handleEnded);
+  }, [nowPlaying?.audioFileId, playNextInQueue]);
+
+  const onChangeAvatar = React.useCallback(async (avatarUrl) => {
+    if (!session?.user?.email) return;
+    const res = await fetch(`${API_BASE}/api/avatar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: normalizeEmail(session.user.email),
+        avatarUrl,
+      }),
+    });
+    if (!res.ok) throw new Error(await readErrorMessage(res));
+    const data = await res.json().catch(() => null);
+    setSession((prev) => {
+      if (!prev?.user?.email) return prev;
+      const user = normalizeUser({
+        ...prev.user,
+        avatarUrl: data && typeof data.avatarUrl === "string" ? data.avatarUrl : avatarUrl,
+      });
+      if (!user) return prev;
+      const next = { ...prev, user };
+      writeSession(next);
+      return next;
+    });
+    window.dispatchEvent(new CustomEvent("refresh-profile"));
+  }, [session?.user?.email]);
 
   function onLogout() {
     clearSession();
@@ -1096,7 +3092,9 @@ export default function App() {
           session={session}
           nowPlaying={nowPlaying}
           onPlaySong={onPlaySong}
+          onAddToQueue={onAddToQueue}
           onGoHome={() => setScreen("home")}
+          onOpenSearch={() => setSearchOpen(true)}
           onOpenProfile={(email) => {
             setProfileEmail(email);
             setScreen("profile");
@@ -1108,8 +3106,28 @@ export default function App() {
             onPlaySong={onPlaySong}
             onClear={onClearNowPlaying}
             audioRef={audioRef}
+            nextInQueue={queue[0] || null}
+            queueCount={queue.length}
+            onSkipNext={playNextInQueue}
+            queue={queue}
+            onMoveQueueItem={moveQueueItem}
+            onRemoveQueueItem={removeQueueItem}
+            onPlayQueueItem={playQueueItem}
           />
         </div>
+        {searchOpen ? (
+          <SearchOverlay
+            viewerEmail={session.user.email}
+            onPlaySong={onPlaySong}
+            onAddToQueue={onAddToQueue}
+          onPlayFromList={playFromList}
+            onOpenProfile={(email) => {
+              setProfileEmail(email);
+              setScreen("profile");
+            }}
+            onClose={() => setSearchOpen(false)}
+          />
+        ) : null}
       </div>
     );
   }
@@ -1118,9 +3136,12 @@ export default function App() {
       <div className="appShellPersistentPlayer">
         <ProfileScreen
           email={profileEmail}
+          viewerEmail={session.user.email}
           onBack={() => setScreen("for-you")}
           nowPlaying={nowPlaying}
           onPlaySong={onPlaySong}
+          onAddToQueue={onAddToQueue}
+          onChangeAvatar={onChangeAvatar}
         />
         <div className="globalNowPlayingShell">
           <NowPlayingDock
@@ -1128,6 +3149,43 @@ export default function App() {
             onPlaySong={onPlaySong}
             onClear={onClearNowPlaying}
             audioRef={audioRef}
+            nextInQueue={queue[0] || null}
+            queueCount={queue.length}
+            onSkipNext={playNextInQueue}
+            queue={queue}
+            onMoveQueueItem={moveQueueItem}
+            onRemoveQueueItem={removeQueueItem}
+            onPlayQueueItem={playQueueItem}
+          />
+        </div>
+      </div>
+    );
+  }
+  if (screen === "account") {
+    return (
+      <div className="appShellPersistentPlayer">
+        <AccountScreen
+          viewerEmail={session.user.email}
+          user={session.user}
+          onBack={() => setScreen("home")}
+          nowPlaying={nowPlaying}
+          onPlaySong={onPlaySong}
+          onAddToQueue={onAddToQueue}
+          onChangeAvatar={onChangeAvatar}
+        />
+        <div className="globalNowPlayingShell">
+          <NowPlayingDock
+            song={nowPlaying}
+            onPlaySong={onPlaySong}
+            onClear={onClearNowPlaying}
+            audioRef={audioRef}
+            nextInQueue={queue[0] || null}
+            queueCount={queue.length}
+            onSkipNext={playNextInQueue}
+            queue={queue}
+            onMoveQueueItem={moveQueueItem}
+            onRemoveQueueItem={removeQueueItem}
+            onPlayQueueItem={playQueueItem}
           />
         </div>
       </div>
@@ -1140,7 +3198,11 @@ export default function App() {
         onLogout={onLogout}
         nowPlaying={nowPlaying}
         onPlaySong={onPlaySong}
+        onAddToQueue={onAddToQueue}
+        onPlayFromList={playFromList}
         onGoForYou={() => setScreen("for-you")}
+        onOpenAccount={() => setScreen("account")}
+        onOpenSearch={() => setSearchOpen(true)}
       />
       <div className="globalNowPlayingShell">
         <NowPlayingDock
@@ -1148,8 +3210,28 @@ export default function App() {
           onPlaySong={onPlaySong}
           onClear={onClearNowPlaying}
           audioRef={audioRef}
+          nextInQueue={queue[0] || null}
+          queueCount={queue.length}
+          onSkipNext={playNextInQueue}
+          queue={queue}
+          onMoveQueueItem={moveQueueItem}
+          onRemoveQueueItem={removeQueueItem}
+          onPlayQueueItem={playQueueItem}
         />
       </div>
+      {searchOpen ? (
+        <SearchOverlay
+          viewerEmail={session.user.email}
+          onPlaySong={onPlaySong}
+          onAddToQueue={onAddToQueue}
+          onPlayFromList={playFromList}
+          onOpenProfile={(email) => {
+            setProfileEmail(email);
+            setScreen("profile");
+          }}
+          onClose={() => setSearchOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
