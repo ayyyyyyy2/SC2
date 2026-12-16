@@ -153,6 +153,33 @@ function clearStoredAvatar(email) {
   }
 }
 
+// Photos are stored in the database with the account, so keep them small: a centred
+// square, 512 px, JPEG (~30–80 KB). Also keeps uploads under Vercel's 4.5 MB limit.
+async function shrinkAvatarImage(file, size = 512) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read that image."));
+      el.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    if (!side) throw new Error("Could not read that image.");
+    const out = Math.min(size, side);
+    const canvas = document.createElement("canvas");
+    canvas.width = out;
+    canvas.height = out;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, out, out);
+    ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, out, out);
+    return canvas.toDataURL("image/jpeg", 0.86);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function getAvatarUrl(email, preferredAvatarUrl) {
   const customAvatar =
     typeof preferredAvatarUrl === "string" && preferredAvatarUrl.trim() ? preferredAvatarUrl.trim() : "";
@@ -1667,21 +1694,14 @@ function PersonalAvatarPanel({ user, isOwner, onChangeAvatar }) {
       setError("Choose an image file.");
       return;
     }
-    if (file.size > 4 * 1024 * 1024) {
-      setError("Avatar must be 4 MB or smaller.");
+    if (file.size > 25 * 1024 * 1024) {
+      setError("That image is too large (max 25 MB).");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        setError("Could not read that image.");
-        return;
-      }
-      setError("");
-      onChangeAvatar(reader.result);
-    };
-    reader.onerror = () => setError("Could not read that image.");
-    reader.readAsDataURL(file);
+    setError("");
+    shrinkAvatarImage(file)
+      .then((dataUrl) => onChangeAvatar(dataUrl))
+      .catch((e) => setError(e?.message || "Could not read that image."));
   }
 
   return (
