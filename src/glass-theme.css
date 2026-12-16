@@ -1,0 +1,2248 @@
+/* ===========================================================================
+   See-through glass theme
+   A deep, glowing backdrop with clear, frosted panes floating over it.
+   Loaded after styles.css; remove the import in main.jsx to switch it off.
+   ======================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  --glass-fill: linear-gradient(140deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.03) 60%, rgba(255, 255, 255, 0.06));
+  --glass-fill-strong: linear-gradient(140deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.06) 60%, rgba(255, 255, 255, 0.1));
+  --glass-fill-soft: rgba(255, 255, 255, 0.06);
+  --glass-fill-hover: rgba(255, 255, 255, 0.14);
+  --glass-edge: rgba(255, 255, 255, 0.2);
+  --glass-edge-strong: rgba(255, 255, 255, 0.34);
+  --glass-blur: blur(26px) saturate(185%);
+  --glass-blur-soft: blur(14px) saturate(160%);
+  --glass-shadow:
+    0 24px 60px rgba(4, 2, 18, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  --glass-shadow-soft:
+    0 10px 28px rgba(4, 2, 18, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  --ink: rgba(255, 255, 255, 0.95);
+  --muted: rgba(255, 255, 255, 0.62);
+}
+
+/* --- Backdrop: deep night sky with slowly drifting light ------------------ */
+
+body {
+  color: var(--ink);
+  background-color: #0a0818;
+  background:
+    radial-gradient(900px 700px at 12% 8%, rgba(255, 79, 199, 0.55) 0%, rgba(255, 79, 199, 0) 60%),
+    radial-gradient(800px 640px at 92% 18%, rgba(80, 170, 255, 0.5) 0%, rgba(80, 170, 255, 0) 62%),
+    radial-gradient(900px 760px at 80% 95%, rgba(255, 96, 140, 0.38) 0%, rgba(255, 96, 140, 0) 60%),
+    radial-gradient(760px 640px at 8% 88%, rgba(122, 92, 255, 0.55) 0%, rgba(122, 92, 255, 0) 62%),
+    linear-gradient(160deg, #120c2e 0%, #1a0f3a 40%, #0b1a3a 75%, #0a0818 100%);
+  background-attachment: fixed;
+}
+
+/* Fine grain + a few specks so the glass has something to refract. */
+body::before {
+  background:
+    radial-gradient(1.5px 1.5px at 12% 20%, rgba(255, 255, 255, 0.9), transparent 60%),
+    radial-gradient(1.5px 1.5px at 26% 64%, rgba(255, 255, 255, 0.7), transparent 60%),
+    radial-gradient(1.5px 1.5px at 78% 18%, rgba(255, 255, 255, 0.8), transparent 60%),
+    radial-gradient(1.5px 1.5px at 86% 52%, rgba(255, 255, 255, 0.7), transparent 60%),
+    radial-gradient(1.5px 1.5px at 54% 84%, rgba(255, 255, 255, 0.6), transparent 60%),
+    radial-gradient(1.5px 1.5px at 40% 36%, rgba(255, 255, 255, 0.6), transparent 60%);
+  opacity: 0.7;
+  mix-blend-mode: screen;
+  filter: none;
+}
+
+/* Drifting colour orbs behind everything. */
+body::after {
+  inset: -20%;
+  z-index: -1;
+  background:
+    radial-gradient(28% 32% at 30% 30%, rgba(255, 79, 199, 0.45), transparent 70%),
+    radial-gradient(26% 30% at 70% 40%, rgba(64, 200, 255, 0.4), transparent 70%),
+    radial-gradient(30% 34% at 50% 75%, rgba(150, 110, 255, 0.34), transparent 70%);
+  opacity: 0.9;
+  filter: blur(60px);
+  animation: glassDrift 38s ease-in-out infinite alternate;
+}
+
+@keyframes glassDrift {
+  0% {
+    transform: translate3d(-4%, -3%, 0) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate3d(5%, 2%, 0) rotate(8deg) scale(1.08);
+  }
+  100% {
+    transform: translate3d(-2%, 5%, 0) rotate(-6deg) scale(1.02);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::after {
+    animation: none;
+  }
+}
+
+/* --- Large panes ---------------------------------------------------------- */
+
+.card,
+.appTitle,
+.heroPlayerCard,
+.heroAvatarCard,
+.bottomSection,
+.playlistContentsCard,
+.profileCard,
+.songCard,
+.feedEmpty,
+.emptyState,
+.forYouOverlay,
+.nowPlayingDock,
+.topBar,
+.topBarHome {
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-edge);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
+}
+
+.topBar,
+.topBarHome {
+  border-width: 0 0 1px;
+  border-radius: 0 0 20px 20px;
+  box-shadow: 0 12px 34px rgba(4, 2, 18, 0.35), inset 0 -1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.modalCard {
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.09));
+  border: 1px solid var(--glass-edge-strong);
+  -webkit-backdrop-filter: blur(34px) saturate(190%);
+  backdrop-filter: blur(34px) saturate(190%);
+  box-shadow:
+    0 40px 90px rgba(4, 2, 18, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.modalBackdrop {
+  background: rgba(6, 4, 20, 0.42);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+}
+
+/* Specular highlight across the top edge of cards. */
+.card::before {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 40%);
+}
+
+/* --- Rows, list items, pills ---------------------------------------------- */
+
+.songScrollItem,
+.songMiniItem,
+.personalSongMain,
+.queueItemMain,
+.queueNowRow,
+.playlistPickerItem,
+.commentRow,
+.commentsEmpty,
+.copiesRow,
+.copiesList li,
+.playlistChip,
+.topNavTab,
+.forYouTagChip,
+.profileSongTagChip,
+.personalOwnerPill,
+.editionOwnerStatus,
+.authorBubble {
+  background: var(--glass-fill-soft);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  backdrop-filter: var(--glass-blur-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: var(--ink);
+}
+
+.songScrollItem:hover,
+.songMiniItem:hover,
+.personalSongMain:hover,
+.queueItemMain:hover,
+.playlistPickerItem:not(:disabled):hover,
+.playlistChip:hover,
+.topNavTab:hover {
+  background: var(--glass-fill-hover);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.authorBubble {
+  border-style: solid;
+  font-weight: 900;
+}
+
+/* Selected / active states get a brighter, tinted pane. */
+.topNavTabActive,
+.playlistChipActive,
+.personalSubscribeButtonActive,
+.forYouActionButtonActive {
+  background:
+    linear-gradient(140deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.08)),
+    linear-gradient(120deg, rgba(255, 79, 199, 0.35), rgba(122, 92, 255, 0.35));
+  border: 1px solid var(--glass-edge-strong);
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(255, 79, 199, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+/* --- Buttons --------------------------------------------------------------- */
+
+.secondaryButton,
+.glassIconButton,
+.forYouActionButton,
+.nowPlayingQueueBtn,
+.queueMiniBtn {
+  background: var(--glass-fill-strong);
+  border: 1px solid var(--glass-edge);
+  color: var(--ink);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  backdrop-filter: var(--glass-blur-soft);
+  box-shadow: var(--glass-shadow-soft);
+}
+
+.secondaryButton:hover,
+.glassIconButton:hover,
+.forYouActionButton:hover,
+.nowPlayingQueueBtn:hover,
+.queueMiniBtn:not(:disabled):hover {
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.1));
+  border-color: var(--glass-edge-strong);
+}
+
+/* Primary: tinted glass, the brand colours shining through. */
+.primaryButton,
+.editionChip,
+.editionBuyButton {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.02) 55%),
+    linear-gradient(120deg, rgba(255, 154, 46, 0.75), rgba(255, 79, 199, 0.75) 55%, rgba(122, 92, 255, 0.8));
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  color: #fff;
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  backdrop-filter: var(--glass-blur-soft);
+  box-shadow:
+    0 14px 36px rgba(255, 79, 199, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.editionChipOwned,
+.editionChipOwned:disabled,
+.editionBuyButtonOwned,
+.editionBuyButtonOwned:disabled {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.02) 55%),
+    linear-gradient(120deg, rgba(40, 200, 140, 0.6), rgba(30, 160, 200, 0.6));
+  border-color: rgba(190, 255, 225, 0.5);
+}
+
+.dangerButton {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.02) 55%),
+    linear-gradient(120deg, rgba(255, 90, 110, 0.75), rgba(255, 45, 85, 0.75));
+  border: 1px solid rgba(255, 200, 210, 0.45);
+}
+
+.dangerButtonOutline {
+  color: rgba(255, 150, 170, 0.98);
+  border-color: rgba(255, 120, 150, 0.5);
+}
+
+.nowPlayingQueueCount {
+  background: linear-gradient(120deg, #ff4fc7, #7a5cff);
+}
+
+/* --- Inputs ---------------------------------------------------------------- */
+
+input,
+textarea,
+select,
+.playlistSelect {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--ink);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  backdrop-filter: var(--glass-blur-soft);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 0 0 4px rgba(255, 79, 199, 0.18), inset 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+input[type="file"] {
+  backdrop-filter: none;
+}
+
+/* --- Placeholders & misc --------------------------------------------------- */
+
+.songScrollArtworkPlaceholder,
+.heroArtworkPlaceholder,
+.nowPlayingArtworkPlaceholder,
+.queueArtworkPlaceholder,
+.profileSongArtworkPlaceholder,
+.songMiniThumbPlaceholder,
+.thumbPlaceholder,
+.forYouArtworkPlaceholder,
+.personalAvatar,
+.avatar,
+.heroAvatarImage {
+  background:
+    radial-gradient(120% 90% at 20% 0%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 60%),
+    linear-gradient(140deg, rgba(255, 79, 199, 0.22), rgba(80, 170, 255, 0.18));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.forYouArtworkPlaceholder {
+  color: rgba(255, 255, 255, 0.7);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+.cornerLogo {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.personalAccountUnderline {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.1));
+}
+
+.error {
+  background: linear-gradient(140deg, rgba(255, 70, 120, 0.22), rgba(255, 70, 120, 0.08));
+  border: 1px solid rgba(255, 140, 170, 0.45);
+  color: rgba(255, 220, 230, 0.98);
+}
+
+.purchaseBanner {
+  background: linear-gradient(140deg, rgba(40, 200, 140, 0.45), rgba(30, 160, 200, 0.35));
+  border: 1px solid rgba(190, 255, 225, 0.45);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+.purchaseBannerMuted {
+  background: var(--glass-fill-strong);
+  border-color: var(--glass-edge);
+}
+
+.nowPlayingAudio {
+  color-scheme: dark;
+}
+
+a {
+  color: rgba(170, 215, 255, 0.98);
+}
+
+/* Headline: frosted gradient lettering with a soft glow instead of a hard edge. */
+.heroTitle {
+  background: linear-gradient(100deg, #ffffff 0%, #ffd6f3 45%, #c9b8ff 75%, #a8dcff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 6px 26px rgba(255, 79, 199, 0.35));
+}
+
+/* Purchased copies inside "My songs" */
+.songAreaSubTitle {
+  margin: 14px 0 8px;
+  font-size: 12px;
+  font-weight: 950;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ownedCopyBadge {
+  align-self: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+  color: #fff;
+  border: 1px solid rgba(190, 255, 225, 0.5);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.02) 55%),
+    linear-gradient(120deg, rgba(40, 200, 140, 0.6), rgba(30, 160, 200, 0.6));
+}
+
+.purchasedSongRow {
+  position: relative;
+  display: block;
+}
+
+.purchasedSongRow .songMiniMeta {
+  text-align: left;
+  padding-right: 110px;
+}
+
+.purchasedSongRow .ownedCopyBadge {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* In-app wallet */
+.walletRow {
+  align-items: flex-start;
+}
+
+.walletInfo {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.walletAddress {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.walletActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.exportKeyBox {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.exportKeyValue {
+  user-select: all;
+}
+
+/* Registration wallet choice + signature linking */
+.walletChoice {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.walletChoice legend {
+  margin-bottom: 8px;
+}
+
+.walletChoiceOption {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-radius: 14px;
+  cursor: pointer;
+  text-align: left;
+  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.22));
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.walletChoiceOption.isSelected {
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.walletChoiceOption input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  padding: 0;
+  accent-color: #ff5fa2;
+  box-shadow: none;
+}
+
+.walletChoiceOption strong {
+  display: block;
+  font-size: 14px;
+}
+
+.walletChoiceHint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.signMessageBox {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+.signatureInput {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
+/* ---------- Marketplace / collection ---------- */
+.marketTabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.marketTab {
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  color: #fff;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.marketTab.isActive {
+  background: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.6);
+}
+
+.marketGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.marketCard {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  text-align: left;
+  color: #fff;
+  cursor: pointer;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.marketCard:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.marketCover {
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(255, 95, 162, 0.5), rgba(90, 120, 255, 0.5));
+  display: grid;
+  place-items: center;
+}
+
+.marketCover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.marketCoverPlaceholder {
+  font-size: 34px;
+  opacity: 0.7;
+}
+
+.marketCoverSmall {
+  width: 54px;
+  height: 54px;
+  flex: none;
+}
+
+.marketCoverLarge {
+  width: 150px;
+  flex: none;
+}
+
+.marketCardType {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.marketCardTitle {
+  font-weight: 950;
+  font-size: 15px;
+}
+
+.marketCardArtist,
+.marketCardMeta {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.marketCardPrice {
+  font-weight: 900;
+  font-size: 14px;
+}
+
+.marketList {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.marketListRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.marketListMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  color: #fff;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.marketListSide {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+
+.releaseDetailCard {
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+.releaseHeader {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.releaseHeaderText {
+  flex: 1 1 240px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.releaseDescription {
+  font-size: 13px;
+  opacity: 0.9;
+}
+
+.releaseFacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.releaseFacts span {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.releaseActions {
+  margin-top: 6px;
+}
+
+.trackList,
+.historyList,
+.albumPickList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.trackList li,
+.historyList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 13px;
+}
+
+.trackPlayButton {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.trackNumber {
+  opacity: 0.7;
+  min-width: 18px;
+}
+
+.trackTitle {
+  flex: 1;
+  font-weight: 800;
+}
+
+.historyType {
+  font-weight: 900;
+  min-width: 120px;
+}
+
+.historyWho {
+  flex: 1;
+}
+
+.historyPrice {
+  font-weight: 900;
+}
+
+.historyTx {
+  font-size: 12px;
+}
+
+.collectionRow {
+  display: grid;
+  gap: 6px;
+}
+
+.collectionActions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.studioAlbumRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.albumFieldsRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.albumPickList {
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.collectionRow .songMiniMeta {
+  text-align: left;
+}
+
+.modalCard select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  color: #fff;
+  font-weight: 800;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.addSongNftHeading {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.modalCard {
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+/* Top-left: connect MetaMask */
+.topWallet {
+  position: relative;
+}
+
+.topWalletButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.topWalletButton:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px);
+}
+
+.topWalletButton:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.topWalletButtonOn {
+  border-color: rgba(246, 133, 27, 0.8);
+  background: linear-gradient(135deg, rgba(246, 133, 27, 0.45), rgba(228, 118, 27, 0.2));
+}
+
+.topWalletDot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3ddc84;
+  box-shadow: 0 0 0 2px rgba(40, 20, 70, 0.9);
+}
+
+.topWalletNote {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 50;
+  width: max-content;
+  max-width: 240px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(30, 20, 60, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.topNavTab {
+  white-space: nowrap;
+}
+
+.topBarHomeInner .topLeftBrand {
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.topWalletButtonOpen {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.topWalletMenu {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: -6px;
+  z-index: 60;
+  width: min(300px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(36, 22, 70, 0.88);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  text-align: left;
+  font-size: 13px;
+}
+
+.topWalletMenuTitle {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.topWalletCurrent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.topWalletType {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.topWalletAddrRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.topWalletAddrRow code {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.topWalletLink {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  color: #ffd27a;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.topWalletMuted {
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.78;
+}
+
+.topWalletAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  text-decoration: none;
+}
+
+.topWalletFox {
+  font-size: 16px;
+}
+
+.topWalletInstall,
+.topWalletAlt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topWalletAlt {
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.topWalletOk {
+  font-size: 12px;
+  font-weight: 700;
+  color: #8ff0b4;
+}
+
+.userLink {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.35);
+  text-underline-offset: 3px;
+}
+
+.userLink:hover {
+  color: #ffd27a;
+  text-decoration-color: currentColor;
+}
+
+/* Email verification */
+.verifyBox {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.verifyBox p {
+  margin: 0;
+}
+
+.verifyIcon {
+  font-size: 40px;
+}
+
+.verifyOk {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(143, 240, 180, 0.45);
+  background: rgba(61, 220, 132, 0.16);
+  color: #c9f7dc;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.verifyDev {
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 210, 122, 0.14);
+}
+
+.verifyDev a {
+  color: #ffd27a;
+  font-weight: 700;
+}
+
+/* Comic avatar maker */
+.personalAvatarComic {
+  object-fit: cover;
+}
+
+.comicEditorCard {
+  max-width: 440px;
+}
+
+.comicEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.comicEditorPreview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.comicEditorPreview img {
+  width: 150px;
+  height: 150px;
+  border-radius: 28px;
+  border: 3px solid #16121d;
+  box-shadow: 5px 5px 0 #16121d;
+  background: #fff;
+}
+
+.comicShuffle {
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.comicEditorRows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comicRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.comicRowLabel {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.comicSwatches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.comicSwatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+}
+
+.comicSwatch.isSelected {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #16121d, 0 0 0 4px #fff;
+}
+
+.comicStepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.1);
+  padding: 2px;
+}
+
+.comicStepper span {
+  min-width: 92px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.comicStepper button {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.comicStepper button:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* Home header: 3D avatar card */
+.heroHomeWithAvatar {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.heroHomeText {
+  min-width: 0;
+}
+
+.avatar3d {
+  --size: 104px;
+  --rx: 0deg;
+  --ry: 0deg;
+  --gx: 30%;
+  --gy: 20%;
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--size);
+  height: calc(var(--size) + 18px);
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  perspective: 600px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.avatar3dFloat {
+  position: absolute;
+  inset: 0 0 18px 0;
+  transform-style: preserve-3d;
+  animation: avatar3dFloat 5s ease-in-out infinite;
+}
+
+.avatar3dCard {
+  position: absolute;
+  inset: 0;
+  border-radius: 24%;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.avatar3dCard.isTilting {
+  transition: transform 0.08s linear;
+}
+
+/* Thickness: a dark slab behind the face, pushed back in z */
+.avatar3dEdge {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #16121d;
+  transform: translateZ(-10px);
+  box-shadow:
+    0 0 0 3px #16121d,
+    4px 6px 0 #16121d;
+}
+
+.avatar3dFace {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  border: 3px solid #16121d;
+  box-sizing: border-box;
+  background: #fff;
+  transform: translateZ(8px);
+  user-select: none;
+}
+
+.avatar3dGloss {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform: translateZ(9px);
+  background:
+    radial-gradient(circle at var(--gx) var(--gy), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 45%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 40%, rgba(0, 0, 0, 0.18) 100%);
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.avatar3dShadow {
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  bottom: 0;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(10, 4, 30, 0.55), rgba(10, 4, 30, 0) 70%);
+  animation: avatar3dShadow 5s ease-in-out infinite;
+}
+
+.avatar3d:hover .avatar3dFloat {
+  animation-play-state: paused;
+}
+
+.avatar3d:focus-visible {
+  outline: none;
+}
+
+.avatar3d:focus-visible .avatar3dFace {
+  box-shadow: 0 0 0 4px #ffd27a;
+}
+
+@keyframes avatar3dFloat {
+  0%,
+  100% {
+    transform: translateY(0) rotateY(-10deg) rotateX(4deg);
+  }
+  50% {
+    transform: translateY(-7px) rotateY(10deg) rotateX(-3deg);
+  }
+}
+
+@keyframes avatar3dShadow {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scaleX(0.82);
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar3dFloat,
+  .avatar3dShadow {
+    animation: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .heroHomeWithAvatar {
+    gap: 14px;
+  }
+  .avatar3d {
+    --size: 76px !important;
+  }
+}
+
+/* My collection: search + filters */
+.collectionFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.collectionSearch {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.collectionSearch input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.collectionSearch input::placeholder {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.collectionSearch:focus-within {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.collectionFilters select {
+  height: 38px;
+  padding: 0 34px 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 12px center;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.collectionFilters select option {
+  color: #1d1230;
+}
+
+.collectionKinds {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.collectionKind {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.collectionKind.isActive {
+  background: rgba(255, 255, 255, 0.92);
+  color: #2a1650;
+}
+
+.collectionCount {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: -2px 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.songMiniList.collectionList {
+  max-height: min(480px, 60vh);
+  padding-bottom: 4px;
+}
+
+/* Notifications bell (top right) */
+.notifBell {
+  position: relative;
+  display: inline-flex;
+}
+
+.notifBellButton {
+  position: relative;
+}
+
+.notifBadge {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ff3b6b;
+  border: 2px solid rgba(40, 20, 70, 0.95);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 14px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.notifMenu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: -6px;
+  z-index: 60;
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(480px, 70vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(36, 22, 70, 0.92);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  text-align: left;
+  overflow: hidden;
+}
+
+.notifHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.notifHeading {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.notifEmpty {
+  padding: 18px 16px;
+  font-size: 13px;
+  line-height: 1.45;
+  opacity: 0.75;
+}
+
+.notifList {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.notifItem {
+  position: relative;
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notifItem:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.notifItem.isUnread {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.notifThumb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+}
+
+.notifThumb img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.notifKind {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(36, 22, 70, 0.95);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+
+.notifText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-right: 12px;
+}
+
+.notifTitle {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.notifBody {
+  font-size: 12.5px;
+  line-height: 1.4;
+  opacity: 0.85;
+}
+
+.notifTime {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.55;
+}
+
+.notifDot {
+  position: absolute;
+  top: 14px;
+  right: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff3b6b;
+}
+
+@media (max-width: 560px) {
+  .topNavTabs {
+    gap: 5px;
+  }
+}
+
+/* Narrow top bar: logo, wallet, search, 3 tabs and the bell must fit in ~360px */
+@media (max-width: 760px) {
+  .topBarHomeInner {
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 6px;
+  }
+  .topBarHomeInner .topLeftBrand {
+    gap: 6px;
+  }
+  .topBarHomeInner .cornerLogoHome {
+    width: 48px;
+  }
+  .topBarHomeInner .topNavTabs {
+    gap: 4px;
+  }
+  .topBarHomeInner .topNavTab:not(.topNavIconButton) {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
+/* The top bar spans the page on every screen; For you / profile keep their content in a
+   centred phone-width column below it. */
+.pageHome.pageFeed,
+.pageHome.pageProfile {
+  width: 100%;
+}
+
+.pageHome.pageFeed > :not(.topBar),
+.pageHome.pageProfile > :not(.topBar) {
+  width: min(100%, 390px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@media (max-width: 430px) {
+  .topBarHomeInner {
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 4px;
+  }
+  .topBarHomeInner .topLeftBrand {
+    gap: 4px;
+  }
+  .topBarHomeInner .cornerLogoHome {
+    width: 38px;
+  }
+  .topBarHomeInner .topNavTabs {
+    gap: 3px;
+  }
+  .topBarHomeInner .topNavTab:not(.topNavIconButton) {
+    padding-left: 7px;
+    padding-right: 7px;
+    font-size: 11.5px;
+  }
+  .topBarHomeInner .topNavIconButton,
+  .topBarHomeInner .topWalletButton {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* Account / profile song rows adapt to the card width: the song (cover + title) gets the
+   full row, and the badge and buttons go on a line below, wrapping when needed. Only when
+   the card is wide enough do they sit side by side. */
+.profileSongList {
+  container-type: inline-size;
+  container-name: songlist;
+}
+
+.profileSongList .personalSongRow {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.profileSongList .personalSongActions,
+.profileSongList .personalSongDeleteConfirm {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  justify-self: stretch;
+  gap: 6px;
+}
+
+.profileSongList .personalSongActions .secondaryButton,
+.profileSongList .editionOwnerStatus {
+  white-space: nowrap;
+}
+
+@container songlist (min-width: 640px) {
+  .profileSongList .personalSongRow {
+    grid-template-columns: minmax(220px, 1fr) auto;
+    gap: 10px;
+  }
+  .profileSongList .personalSongActions,
+  .profileSongList .personalSongDeleteConfirm {
+    flex-wrap: nowrap;
+    justify-self: end;
+  }
+}
+
+.personalAvatarActions .secondaryButton,
+.personalAvatarActions .personalMiniButton {
+  white-space: nowrap;
+}
+
+/* Add song: Single / Album switch and album track list */
+.releaseTypeSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.releaseTypeOption {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.releaseTypeOption.isActive {
+  background: linear-gradient(135deg, rgba(255, 140, 90, 0.85), rgba(200, 80, 200, 0.85), rgba(120, 90, 255, 0.85));
+  border-color: rgba(255, 255, 255, 0.4);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.2);
+}
+
+.releaseTypeLabel {
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.releaseTypeHint {
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.75;
+}
+
+.albumTracks {
+  display: grid;
+  gap: 10px;
+}
+
+.albumTracksHeading {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.albumTracksCount {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  letter-spacing: 0;
+}
+
+.albumTrackList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.albumTrackItem {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 32px;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.albumTrackNo {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 900;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.albumTrackFields {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.albumTrackFields input[type="file"] {
+  font-size: 12.5px;
+  max-width: 100%;
+}
+
+.albumTrackRemove {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.albumTrackRemove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.albumAddTrack {
+  justify-self: start;
+}
+
+/* Profile: collection grid */
+.profileCollectionCount {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.profileCollectionGrid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 12px;
+}
+
+.profileCollectionItem {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 160ms ease, background 160ms ease;
+}
+
+.profileCollectionItem:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.profileCollectionCover {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  font-size: 28px;
+  background: linear-gradient(135deg, rgba(255, 140, 90, 0.5), rgba(120, 90, 255, 0.5));
+}
+
+.profileCollectionCover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.profileCollectionBadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(20, 10, 40, 0.75);
+  font-size: 10.5px;
+  font-weight: 900;
+}
+
+.profileCollectionTitle {
+  font-size: 13px;
+  font-weight: 900;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profileCollectionArtist {
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Profile: Songs / Collection tabs */
+.profileTabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.profileTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 900;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.profileTab.isActive {
+  opacity: 1;
+  background: linear-gradient(135deg, rgba(255, 140, 90, 0.85), rgba(200, 80, 200, 0.85), rgba(120, 90, 255, 0.85));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+}
+
+.profileTabCount {
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* Song rows: tapping the row plays, the ⋯ button on the side opens the song's info */
+.songPlayRow {
+  cursor: pointer;
+}
+
+.songPlayRow:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+
+.songMiniItem.songPlayRow:has(> .songInfoButton) {
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+}
+
+.personalSongMain.songPlayRow:has(> .songInfoButton) {
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+}
+
+.songInfoButton {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.songInfoButton:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.songInfoButton:active {
+  transform: scale(0.94);
+}
+
+/* Player bar spans the page like the top bar (the shell keeps 16px from each edge);
+   the audio controls take all the room left between the cover and the buttons. */
+.globalNowPlayingShell .nowPlayingDock {
+  max-width: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.globalNowPlayingShell .nowPlayingMeta {
+  min-width: 0;
+}
+
+.globalNowPlayingShell .nowPlayingAudio {
+  display: block;
+  width: 100%;
+}
+
+/* Phones: title + buttons on the top row, the audio controls get the full width below. */
+@media (max-width: 560px) {
+  .globalNowPlayingShell .nowPlayingDock {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "art title ctrls"
+      "audio audio audio"
+      "prev prev prev";
+    row-gap: 8px;
+    column-gap: 10px;
+  }
+  .globalNowPlayingShell .nowPlayingArtworkButton {
+    grid-area: art;
+    width: 44px;
+    height: 44px;
+  }
+  .globalNowPlayingShell .nowPlayingArtworkButton img,
+  .globalNowPlayingShell .nowPlayingArtworkButton > * {
+    width: 44px;
+    height: 44px;
+  }
+  .globalNowPlayingShell .nowPlayingMeta {
+    display: contents;
+  }
+  .globalNowPlayingShell .nowPlayingTitle {
+    grid-area: title;
+    align-self: center;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .globalNowPlayingShell .nowPlayingAudio {
+    grid-area: audio;
+  }
+  .globalNowPlayingShell .nowPlayingPreview {
+    grid-area: prev;
+  }
+  .globalNowPlayingShell .nowPlayingControls {
+    grid-area: ctrls;
+  }
+}
+
+/* Song rows: queue + info buttons on the right */
+.songRowButtons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.songMiniItem.songPlayRow:has(> .songRowButtons) {
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+}
+
+.personalSongMain.songPlayRow:has(> .songRowButtons) {
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+}
+
+.songQueueButton {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.songQueueButton:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.songQueueButton:active {
+  transform: scale(0.94);
+}
+
+.songQueueButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.trackList .songQueueButton {
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.appToast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 215px);
+  z-index: 70;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(30, 16, 60, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+  animation: appToastIn 180ms ease-out;
+  pointer-events: none;
+}
+
+@keyframes appToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Home › My songs: every song in one column, no inner scrolling (the page scrolls). */
+.homeMainSection .songMiniList:not(.collectionList) {
+  max-height: none;
+  overflow: visible;
+}
+
+/* Market: tap a card to play, ⋯ on the cover opens the details. */
+.marketCardCoverWrap {
+  position: relative;
+}
+.marketCard .marketInfoButton {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 34px;
+  height: 34px;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.marketCard .marketInfoButton:hover {
+  background: rgba(0, 0, 0, 0.65);
+}
+.marketCard:focus-visible,
+.marketListMain:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+.marketListRow > .marketInfoButton {
+  flex: none;
+}
+
+/* For you: each song fills exactly the space between the top bar and the player bar
+   (--player-space is set by the player while it is open). Cover, rail and title are
+   laid out as one centred group, so nothing slides under the player. */
+.forYouPages {
+  --feed-h: calc(100dvh - 63px - var(--player-space, 0px));
+  height: var(--feed-h);
+  padding-bottom: 0;
+  scroll-padding: 0;
+}
+.forYouPage {
+  height: var(--feed-h);
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 10px 0 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  justify-items: center;
+  align-items: center;
+}
+.forYouPage > .forYouArtworkButton {
+  grid-area: 2 / 1;
+  width: min(100%, max(160px, calc(var(--feed-h) - 190px)));
+}
+.forYouPage > .forYouOverlay {
+  grid-area: 3 / 1;
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: min(calc(100% - 56px), max(160px, calc(var(--feed-h) - 246px)));
+  box-sizing: border-box;
+  margin-top: 12px;
+}
+.forYouPage > .forYouActionRail,
+.forYouPage > .authorBubble,
+.forYouPageHasEdition > .authorBubble {
+  grid-area: 2 / 1;
+  position: relative;
+  right: auto;
+  bottom: auto;
+  justify-self: end;
+  align-self: end;
+  z-index: 2;
+}
+.forYouPage > .authorBubble {
+  margin: 0 calc((100% - min(100%, max(160px, calc(var(--feed-h) - 190px)))) / 2 + 12px) 12px 0;
+}
+.forYouPage > .forYouActionRail {
+  margin: 0 calc((100% - min(100%, max(160px, calc(var(--feed-h) - 190px)))) / 2 + 12px) 60px 0;
+}
+
+/* App logo (public/logo.png): a glossy badge, no extra frame around it. */
+img.cornerLogo {
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 6px 18px rgba(20, 12, 44, 0.28);
+  filter: none;
+}
+.topBarHomeInner img.cornerLogoHome {
+  width: auto;
+  height: 36px;
+}
+@media (max-width: 430px) {
+  .topBarHomeInner img.cornerLogoHome {
+    height: 22px;
+    border-radius: 8px;
+  }
+}
+
+/* Transfer by wallet address */
+.walletAddressInput {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+.walletAddressFull {
+  display: block;
+  margin: 6px 0 4px;
+  font-size: 12px;
+  word-break: break-all;
+}

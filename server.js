@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { MongoClient, ObjectId, GridFSBucket } from "mongodb";
 import crypto from "node:crypto";
 import Busboy from "busboy";
+import { authEmailFrom, createNft, issueAuthToken } from "./lib/nft.js";
+import { pipeGridFsRange } from "./lib/gridfsStream.js";
+import { createEmailVerification, mailConfigured, publicBaseUrl, verificationRequired } from "./lib/emailVerification.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,7 +34,7 @@ function writeJson(res, status, payload, extraHeaders) {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(payload));
@@ -42,7 +45,7 @@ function writeText(res, status, text, extraHeaders) {
     "Content-Type": "text/plain; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     ...(extraHeaders || {}),
   });
   res.end(text);
@@ -62,6 +65,17 @@ function writeText(res, status, text, extraHeaders) {
   if (!found) throw new Error("MONGODB_URI not set");
   return found.trim();
 }
+
+async function getDb() {
+  const uri = getMongoUri();
+  if (!mongoClient) mongoClient = new MongoClient(uri);
+  if (!mongoConnecting) mongoConnecting = mongoClient.connect();
+  await mongoConnecting;
+  return mongoClient.db(defaultDbName);
+}
+
+const nft = createNft({ getDb, verifyPassword });
+const emailVerification = createEmailVerification({ getUsersCollection });
 
 async function ensureBuilt() {
   const vite = await import("vite");
@@ -220,6 +234,7 @@ async function registerUser({ email, name, password }) {
     password: await passwordHash(password),
     wallet_address: random9Digit(),
     avatarUrl: "",
+    ...(verificationRequired() ? { emailVerified: false } : {}),
     createdAt: now.toISOString(),
   };
   await col.insertOne(doc);
@@ -352,12 +367,14 @@ async function deleteSong({ ownerEmail, songId }) {
   if (normalizeEmail(song.ownerEmail) !== email) {
     throw new Error("Only the song's author can delete it");
   }
+  await nft.assertSongDeletable(normalizedSongId);
 
   const { audioBucket: aBucket, artworkBucket: wBucket } = await ensureBuckets();
   if (song.audioFileId) {
     await aBucket.delete(new ObjectId(String(song.audioFileId))).catch(() => {});
   }
-  if (song.artworkFileId) {
+  // Album tracks share the album cover: keep it while another song or release uses it.
+  if (song.artworkFileId && !(await nft.artworkInUse(song.artworkFileId, normalizedSongId))) {
     await wBucket.delete(new ObjectId(String(song.artworkFileId))).catch(() => {});
   }
 
@@ -553,7 +570,7 @@ async function enrichSongs(songDocs, viewerEmail) {
   const commentCountBySong = new Map(commentCounts.map((row) => [row._id, row.count]));
   const likedSongIds = new Set(viewerLikes.map((row) => row.songId));
 
-  return songDocs.map((song) => {
+  const enriched = songDocs.map((song) => {
     const ownerEmail = normalizeEmail(song.ownerEmail);
     const owner = usersByEmail.get(ownerEmail);
     return {
@@ -572,6 +589,7 @@ async function enrichSongs(songDocs, viewerEmail) {
       likedByViewer: likedSongIds.has(song.id),
     };
   });
+  return nft.enrichSongsWithEditions(enriched);
 }
 
 function getContentType(filePath) {
@@ -615,11 +633,16 @@ export function createAppServer() {
         res.writeHead(204, {
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Allow-Headers": "Content-Type, Authorization",
         });
         res.end();
         return;
       }
+      if (pathname.startsWith("/api/nft/") || pathname === "/api/webhooks/stripe") {
+        nft.handle(req, res, url).catch((e) => writeJson(res, 500, { error: e?.message || "Server error" }));
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/register") {
         const chunks = [];
         req.on("data", (c) => chunks.push(c));
@@ -640,14 +663,44 @@ export function createAppServer() {
                 writeJson(res, 409, { error: "Account exists" });
                 return;
               }
+              const mustVerify = verificationRequired();
+              if (mustVerify && !mailConfigured() && (process.env.NODE_ENV === "production" || process.env.VERCEL)) {
+                writeJson(res, 503, { error: "Email sending is not configured on the server." });
+                return;
+              }
               const doc = await registerUser({ email, name, password });
+              const withWallet = body?.ownWallet === true
+                ? await nft.markSelfCustody(doc.email)
+                : await nft.ensureWallet(doc.email);
+              if (!mustVerify) {
+                writeJson(res, 201, {
+                  id: doc.id,
+                  email: doc.email,
+                  name: doc.name,
+                  avatarUrl: doc.avatarUrl,
+                  wallet_address: doc.wallet_address,
+                  evmWallet: withWallet?.evmWallet || null,
+                  createdAt: doc.createdAt,
+                  token: issueAuthToken(doc.email),
+                });
+                return;
+              }
+              // No session yet: the account works only after the emailed link is clicked.
+              let sent = { via: null };
+              let sendError = "";
+              try {
+                sent = await emailVerification.sendVerification(doc, publicBaseUrl(req));
+              } catch (e) {
+                sendError = e?.message || "Could not send the email.";
+                console.error("[email] verification send failed:", sendError);
+              }
               writeJson(res, 201, {
-                id: doc.id,
                 email: doc.email,
                 name: doc.name,
-                avatarUrl: doc.avatarUrl,
-                wallet_address: doc.wallet_address,
-                createdAt: doc.createdAt,
+                verificationRequired: true,
+                verificationSent: !sendError,
+                ...(sendError ? { error: `Account created, but the email couldn't be sent: ${sendError}` } : {}),
+                ...(sent.link ? { devVerifyLink: sent.link } : {}),
               });
             } catch (e) {
               const msg =
@@ -656,6 +709,28 @@ export function createAppServer() {
             }
           } catch {
             writeJson(res, 400, { error: "Invalid JSON" });
+          }
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/verify-email") {
+        emailVerification.handleVerifyLink(req, res, url).catch((e) => {
+          writeJson(res, 500, { error: e?.message || "Server error" });
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/resend-verification") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            await emailVerification.resend(body.email, publicBaseUrl(req));
+            writeJson(res, 200, { ok: true });
+          } catch (e) {
+            writeJson(res, e?.status || 500, { error: e?.message || "Server error", code: e?.code });
           }
         });
         return;
@@ -687,6 +762,14 @@ export function createAppServer() {
                 writeJson(res, 401, { error: "Incorrect password" });
                 return;
               }
+              if (!emailVerification.isVerified(user)) {
+                writeJson(res, 403, {
+                  error: "Verify your email first – click the link we sent to your inbox.",
+                  code: "EMAIL_NOT_VERIFIED",
+                  email: user.email,
+                });
+                return;
+              }
 
               writeJson(res, 200, {
                 id: user.id,
@@ -694,7 +777,9 @@ export function createAppServer() {
                 name: user.name,
                 avatarUrl: user.avatarUrl || "",
                 wallet_address: user.wallet_address,
+                evmWallet: (await nft.ensureWallet(user.email))?.evmWallet || null,
                 createdAt: user.createdAt,
+                token: issueAuthToken(user.email),
               });
             } catch (e) {
               const msg =
@@ -718,6 +803,15 @@ export function createAppServer() {
             const avatarUrl = String(body.avatarUrl || "").trim();
             if (!email) {
               writeJson(res, 400, { error: "Missing email" });
+              return;
+            }
+            // Only the logged-in owner may change their avatar.
+            if (authEmailFrom(req) !== email) {
+              writeJson(res, 401, { error: "Log in again to change your avatar." });
+              return;
+            }
+            if (avatarUrl.length > 6 * 1024 * 1024 || (avatarUrl && !/^(data:image\/|https:\/\/)/.test(avatarUrl))) {
+              writeJson(res, 400, { error: "Invalid avatar image." });
               return;
             }
             const user = await findUserByEmail(email);
@@ -744,6 +838,10 @@ export function createAppServer() {
             writeJson(res, 400, { error: "Missing email" });
             return;
           }
+          if (authEmailFrom(req) !== normalizeEmail(email)) {
+            writeJson(res, 401, { error: "Log in again to change your avatar." });
+            return;
+          }
           const user = await findUserByEmail(email);
           if (!user) {
             writeJson(res, 404, { error: "Account not found" });
@@ -762,32 +860,78 @@ export function createAppServer() {
 
       if (req.method === "POST" && (pathname === "/api/songs" || pathname === "/api/songs/")) {
         const bb = Busboy({ headers: req.headers });
-        const fields = { title: "", description: "", email: "", tags: "" };
+        const fields = {
+          title: "",
+          description: "",
+          email: "",
+          tags: "",
+          durationSec: "",
+          pricePln: "",
+          maxSupply: "",
+          royaltyBps: "",
+          priceEth: "",
+          acceptTerms: "",
+          releaseType: "",
+        };
         let artworkId = null;
         let audioId = null;
         let finished = false;
+        const pendingUploads = [];
+        // Album uploads: track_<n>_title / track_<n>_duration fields and track_<n>_audio files.
+        const trackInfo = new Map();
+        const trackSlot = (n) => {
+          if (!trackInfo.has(n)) trackInfo.set(n, { title: "", durationSec: "", audioFileId: null });
+          return trackInfo.get(n);
+        };
+        const extraAudioIds = [];
         bb.on("field", (name, val) => {
           if (name in fields) fields[name] = String(val || "").trim();
+          const m = /^track_(\d{1,2})_(title|duration)$/.exec(name);
+          if (m) trackSlot(Number(m[1]))[m[2] === "title" ? "title" : "durationSec"] = String(val || "").trim();
         });
         bb.on("file", async (name, file, info) => {
+          // Registered synchronously so the close handler can wait for this file to be stored.
+          let resolveStored;
+          pendingUploads.push(new Promise((r) => (resolveStored = r)));
+          const stored = (upload) => {
+            upload.once("finish", resolveStored);
+            upload.once("error", resolveStored);
+          };
           const { filename, mimeType } = info;
           const { audioBucket: aBucket, artworkBucket: wBucket } = await ensureBuckets();
           if (name === "artwork") {
             const upload = wBucket.openUploadStream(filename || "artwork", { contentType: mimeType || "image/jpeg" });
             artworkId = upload.id;
+            stored(upload);
             file.pipe(upload);
           } else if (name === "audio") {
             const upload = aBucket.openUploadStream(filename || "audio", { contentType: mimeType || "audio/mpeg" });
             audioId = upload.id;
+            stored(upload);
+            file.pipe(upload);
+          } else if (/^track_\d{1,2}_audio$/.test(name)) {
+            const upload = aBucket.openUploadStream(filename || "audio", { contentType: mimeType || "audio/mpeg" });
+            extraAudioIds.push(upload.id);
+            trackSlot(Number(name.split("_")[1])).audioFileId = String(upload.id);
+            stored(upload);
             file.pipe(upload);
           } else {
             file.resume();
+            resolveStored();
           }
         });
+        const discardUploads = async () => {
+          const { audioBucket: aBucket, artworkBucket: wBucket } = await ensureBuckets();
+          if (audioId) await aBucket.delete(audioId).catch(() => {});
+          for (const id of extraAudioIds) await aBucket.delete(id).catch(() => {});
+          if (artworkId) await wBucket.delete(artworkId).catch(() => {});
+        };
         bb.on("close", async () => {
           if (finished) return;
           finished = true;
           try {
+            // GridFS writes finish after busboy closes; wait so rejected uploads can be removed.
+            await Promise.all(pendingUploads);
             const email = fields.email.trim().toLowerCase();
             if (!email || !fields.title) {
               writeJson(res, 400, { error: "Missing email or title" });
@@ -795,7 +939,44 @@ export function createAppServer() {
             }
             const user = await findUserByEmail(email);
             if (!user) {
+              await discardUploads();
               writeJson(res, 404, { error: "Account not found" });
+              return;
+            }
+            // Every song is released as an NFT edition: price and copies are required.
+            const releaseTerms = {
+              pricePln: fields.pricePln,
+              maxSupply: fields.maxSupply,
+              royaltyBps: fields.royaltyBps || 500,
+              priceEth: fields.priceEth,
+              acceptTerms: fields.acceptTerms === "true",
+            };
+            if (fields.releaseType === "album") {
+              // One NFT for the whole album; every track becomes a song of it.
+              if (audioId) extraAudioIds.push(audioId);
+              const tracks = [...trackInfo.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t);
+              try {
+                const album = await nft.publishAlbumUpload(req, {
+                  email,
+                  title: fields.title,
+                  description: fields.description || "",
+                  tags: parseTags(fields.tags),
+                  artworkFileId: artworkId ? String(artworkId) : null,
+                  tracks,
+                  terms: releaseTerms,
+                });
+                writeJson(res, 201, album);
+              } catch (e) {
+                await discardUploads();
+                writeJson(res, e?.status || 400, { error: e?.message || "Could not publish the album" });
+              }
+              return;
+            }
+            try {
+              nft.validateReleaseTerms(releaseTerms);
+            } catch (e) {
+              await discardUploads();
+              writeJson(res, e?.status || 400, { error: e?.message || "Invalid release" });
               return;
             }
             const col = await getSongsCollection();
@@ -806,12 +987,21 @@ export function createAppServer() {
               title: fields.title,
               description: fields.description || "",
               tags: parseTags(fields.tags),
+              durationSec: Math.max(0, Math.round(Number(fields.durationSec) || 0)) || null,
               artworkFileId: artworkId ? String(artworkId) : null,
               audioFileId: audioId ? String(audioId) : null,
               createdAt: now,
             };
             await col.insertOne(doc);
-            writeJson(res, 201, doc);
+            let release;
+            try {
+              release = await nft.publishSongRelease(req, { email, songId: doc.id, ...releaseTerms });
+            } catch (e) {
+              await deleteSong({ ownerEmail: email, songId: doc.id }).catch(() => {});
+              writeJson(res, e?.status || 502, { error: e?.message || "Could not publish the NFT release" });
+              return;
+            }
+            writeJson(res, 201, { ...doc, release });
           } catch (e) {
             const msg = e && typeof e.message === "string" ? e.message : "Server error";
             writeJson(res, 500, { error: msg });
@@ -856,7 +1046,7 @@ export function createAppServer() {
               .sort({ createdAt: -1 })
               .limit(100)
               .toArray();
-            writeJson(res, 200, list);
+            writeJson(res, 200, await nft.enrichSongsWithEditions(list));
           } catch (e) {
             const msg = e && typeof e.message === "string" ? e.message : "Server error";
             writeJson(res, 500, { error: msg });
@@ -1330,7 +1520,14 @@ export function createAppServer() {
               return;
             }
             const ct = files[0]?.contentType || "audio/mpeg";
-            const length = files[0]?.length || undefined;
+            const fileLength = files[0]?.length || undefined;
+            // Token-gating: songs on sale stream in full only with a signed link
+            // from /api/nft/stream/:songId; everyone else gets a 30 s preview.
+            const access = await nft.audioAccess(req, String(id));
+            const length = access.full
+              ? fileLength
+              : Math.min(fileLength || Infinity, access.previewBytes(fileLength)) || undefined;
+            if (!access.full) res.setHeader("Cache-Control", "no-store");
             const range = req.headers.range;
             if (req.method === "HEAD") {
               res.writeHead(200, {
@@ -1346,6 +1543,11 @@ export function createAppServer() {
               const [startStr, endStr] = range.replace("bytes=", "").split("-");
               const start = Math.max(0, parseInt(startStr || "0", 10));
               const end = Math.min(length - 1, endStr ? parseInt(endStr, 10) : length - 1);
+              if (!(start <= end)) {
+                res.writeHead(416, { "Content-Range": `bytes */${length}` });
+                res.end();
+                return;
+              }
               const chunkSize = end - start + 1;
               res.writeHead(206, {
                 "Content-Type": ct,
@@ -1354,16 +1556,7 @@ export function createAppServer() {
                 "Accept-Ranges": "bytes",
                 "X-Content-Type-Options": "nosniff",
               });
-              const dl = aBucket.openDownloadStream(oid, { start, end: end + 1 });
-              dl.on("error", () => {
-                if (res.headersSent) {
-                  res.destroy();
-                  return;
-                }
-                res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-                res.end("Not Found");
-              });
-              dl.pipe(res);
+              await pipeGridFsRange(mongoClient.db(defaultDbName).collection("audio.chunks"), files[0], start, end + 1, res);
               return;
             }
             res.writeHead(200, {
@@ -1372,16 +1565,7 @@ export function createAppServer() {
               "Accept-Ranges": "bytes",
               "X-Content-Type-Options": "nosniff",
             });
-            const dl = aBucket.openDownloadStream(oid);
-            dl.on("error", () => {
-              if (res.headersSent) {
-                res.destroy();
-                return;
-              }
-              res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-              res.end("Not Found");
-            });
-            dl.pipe(res);
+            await pipeGridFsRange(mongoClient.db(defaultDbName).collection("audio.chunks"), files[0], 0, length || fileLength, res);
           } catch {
             res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Not Found");

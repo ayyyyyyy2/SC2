@@ -1,5 +1,47 @@
 import React from "react";
 import { createPortal } from "react-dom";
+import {
+  BuyCopyButton,
+  CopiesPanel,
+  PurchaseReturnBanner,
+  SellCopiesButton,
+  TopBarWalletButton,
+  emitNftRefresh,
+  useHoldings,
+  useNftConfig,
+  useStreamSource,
+} from "./nft.jsx";
+import {
+  MarketPanel,
+  MyCollection,
+  NotificationBell,
+  ProfileCollection,
+  ReleaseAlbumButton,
+  AddToQueueButton,
+  QueueToast,
+  SongDetailsHost,
+  SongInfoButton,
+  openSongDetails,
+  useProfileCollection,
+} from "./market.jsx";
+
+// A song row plays the song on click / Enter; its ⋯ button (SongInfoButton) opens the song's info.
+function songPlayRowProps(song, onPlay) {
+  return {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": `Play ${song?.title || "song"}`,
+    onClick: onPlay,
+    onKeyDown: (e) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onPlay();
+      }
+    },
+  };
+}
+import { Avatar3D, ComicAvatarEditor, avatarConfigFromUrl, defaultAvatarUrl } from "./comicAvatar.jsx";
 
 // Renders children at document.body so a fixed-position overlay is not trapped
 // inside an ancestor that establishes a containing block (transform, filter,
@@ -112,8 +154,8 @@ function getAvatarUrl(email, preferredAvatarUrl) {
       ? preferredAvatarUrl.trim()
       : readStoredAvatar(email);
   if (customAvatar) return customAvatar;
-  const seed = encodeURIComponent(normalizeEmail(email));
-  return `https://api.dicebear.com/8.x/identicon/svg?seed=${seed}`;
+  // Everyone gets a comic avatar until they make their own or upload a photo.
+  return defaultAvatarUrl(normalizeEmail(email));
 }
 
 function hashString(value) {
@@ -296,12 +338,60 @@ function AuthScreen({ onLoggedIn }) {
   const [name, setName] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [walletChoice, setWalletChoice] = React.useState("app");
   const [error, setError] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  // Email verification: "pending" screen after sign-up, resend for unverified logins, banner after the link.
+  const [pendingEmail, setPendingEmail] = React.useState("");
+  const [devVerifyLink, setDevVerifyLink] = React.useState("");
+  const [unverifiedEmail, setUnverifiedEmail] = React.useState("");
+  const [notice, setNotice] = React.useState("");
+  const [resendState, setResendState] = React.useState("");
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const verified = params.get("verified");
+    if (!verified) return;
+    if (verified === "1") {
+      setNotice("Email verified – you can log in now.");
+      const e = params.get("email");
+      if (e) setEmail(e);
+    } else {
+      setError("This verification link is invalid or has expired. Log in to get a new one.");
+    }
+    setMode("login");
+    params.delete("verified");
+    params.delete("email");
+    const qs = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+  }, []);
+
+  async function resendVerification(target) {
+    setResendState("sending");
+    try {
+      const res = await fetch(`${API_BASE}/api/resend-verification`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: target }),
+      });
+      if (!res.ok) {
+        setResendState("");
+        setError(await readErrorMessage(res));
+        return;
+      }
+      setResendState("sent");
+    } catch {
+      setResendState("");
+      setError("Could not send the email. Try again.");
+    }
+  }
 
   async function onSubmit(e) {
     e.preventDefault();
     setError("");
+    setNotice("");
+    setUnverifiedEmail("");
+    setResendState("");
 
     const trimmedEmail = email.trim();
     if (!isValidEmail(trimmedEmail)) {
@@ -339,6 +429,7 @@ function AuthScreen({ onLoggedIn }) {
             email: normalizedEmail,
             name: name.trim(),
             password,
+            ownWallet: walletChoice === "own",
           }),
         });
         if (res.status === 409) {
@@ -351,20 +442,31 @@ function AuthScreen({ onLoggedIn }) {
           return;
         }
         const payload = await res.json().catch(() => null);
-        const base = buildUserFromEmail(normalizedEmail);
-        const user = {
-          ...base,
-          name: name.trim(),
-          avatarUrl:
-            payload && typeof payload.avatarUrl === "string" ? payload.avatarUrl : base.avatarUrl,
-          walletAddress:
-            payload && typeof payload.wallet_address === "string"
-              ? payload.wallet_address
-              : undefined,
-        };
-        const session = { user, createdAt: Date.now() };
-        writeSession(session);
-        onLoggedIn(session);
+        if (payload?.token) {
+          // Email verification is off: log straight in.
+          const base = buildUserFromEmail(normalizedEmail);
+          const user = {
+            ...base,
+            name: name.trim(),
+            avatarUrl:
+              payload && typeof payload.avatarUrl === "string" && payload.avatarUrl
+                ? payload.avatarUrl
+                : base.avatarUrl,
+            walletAddress: typeof payload.wallet_address === "string" ? payload.wallet_address : undefined,
+            evmWallet: payload.evmWallet || null,
+          };
+          const session = { user, token: payload.token, createdAt: Date.now() };
+          writeSession(session);
+          onLoggedIn(session);
+          return;
+        }
+        // Verification is required: the account must be confirmed by email before the first login.
+        setPendingEmail(normalizedEmail);
+        setDevVerifyLink(payload?.devVerifyLink || "");
+        setResendState("");
+        if (payload?.verificationSent === false && payload?.error) setError(payload.error);
+        setPassword("");
+        setConfirmPassword("");
         return;
       }
 
@@ -376,6 +478,14 @@ function AuthScreen({ onLoggedIn }) {
           password,
         }),
       });
+      if (res.status === 403) {
+        const data = await res.clone().json().catch(() => null);
+        if (data?.code === "EMAIL_NOT_VERIFIED") {
+          setUnverifiedEmail(data.email || normalizedEmail);
+          setError(data.error);
+          return;
+        }
+      }
       if (!res.ok) {
         const msg = await readErrorMessage(res);
         setError(msg);
@@ -396,8 +506,9 @@ function AuthScreen({ onLoggedIn }) {
           payload && typeof payload.wallet_address === "string"
             ? payload.wallet_address
             : undefined,
+        evmWallet: payload?.evmWallet || null,
       };
-      const session = { user, createdAt: Date.now() };
+      const session = { user, token: payload?.token || "", createdAt: Date.now() };
       writeSession(session);
       onLoggedIn(session);
     } finally {
@@ -414,8 +525,55 @@ function AuthScreen({ onLoggedIn }) {
       </div>
 
       <div className="content">
+        {pendingEmail ? (
+          <Card>
+            <div className="cardTitle">Check your inbox</div>
+            <div className="verifyBox">
+              <div className="verifyIcon" aria-hidden="true">✉️</div>
+              <p>
+                We sent a verification link to <strong>{pendingEmail}</strong>. Click it to activate your account,
+                then log in.
+              </p>
+              <p className="mutedText">The link is valid for 24 hours. Can&apos;t find it? Check your spam folder.</p>
+              {devVerifyLink ? (
+                <p className="verifyDev">
+                  No email server is configured, so nothing was sent.{" "}
+                  <a href={devVerifyLink}>Open the verification link</a> (development only).
+                </p>
+              ) : null}
+              {error ? <div className="error">{error}</div> : null}
+              {resendState === "sent" ? <div className="verifyOk">A new link is on its way.</div> : null}
+              <button
+                type="button"
+                className="secondaryButton"
+                disabled={resendState === "sending"}
+                onClick={() => {
+                  setError("");
+                  void resendVerification(pendingEmail);
+                }}
+              >
+                {resendState === "sending" ? "Sending…" : "Send the email again"}
+              </button>
+              <button
+                type="button"
+                className="linkButton"
+                onClick={() => {
+                  setEmail(pendingEmail);
+                  setPendingEmail("");
+                  setDevVerifyLink("");
+                  setError("");
+                  setResendState("");
+                  setMode("login");
+                }}
+              >
+                Back to log in
+              </button>
+            </div>
+          </Card>
+        ) : (
         <Card>
           <div className="cardTitle">{mode === "login" ? "Log in" : "Register"}</div>
+          {notice ? <div className="verifyOk">{notice}</div> : null}
           <form className="form" onSubmit={onSubmit}>
             {mode === "register" ? (
               <Field label="Name">
@@ -456,7 +614,55 @@ function AuthScreen({ onLoggedIn }) {
                 />
               </Field>
             ) : null}
+            {mode === "register" ? (
+              <fieldset className="walletChoice">
+                <legend className="fieldLabel">NFT wallet</legend>
+                <label className={`walletChoiceOption${walletChoice === "app" ? " isSelected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="walletChoice"
+                    value="app"
+                    checked={walletChoice === "app"}
+                    onChange={() => setWalletChoice("app")}
+                  />
+                  <span>
+                    <strong>Create a wallet for me</strong>
+                    <span className="walletChoiceHint">Easiest. SC22 keeps the key encrypted; you can export it.</span>
+                  </span>
+                </label>
+                <label className={`walletChoiceOption${walletChoice === "own" ? " isSelected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="walletChoice"
+                    value="own"
+                    checked={walletChoice === "own"}
+                    onChange={() => setWalletChoice("own")}
+                  />
+                  <span>
+                    <strong>I have my own wallet</strong>
+                    <span className="walletChoiceHint">
+                      Hardware, paper or MetaMask. SC22 never sees your key – you link the address with a signature
+                      after signing up.
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
+            ) : null}
             {error ? <div className="error">{error}</div> : null}
+            {mode === "login" && unverifiedEmail ? (
+              resendState === "sent" ? (
+                <div className="verifyOk">New verification link sent to {unverifiedEmail}.</div>
+              ) : (
+                <button
+                  type="button"
+                  className="secondaryButton"
+                  disabled={resendState === "sending"}
+                  onClick={() => void resendVerification(unverifiedEmail)}
+                >
+                  {resendState === "sending" ? "Sending…" : "Resend verification email"}
+                </button>
+              )
+            ) : null}
             <button className="primaryButton" disabled={isSubmitting}>
               {isSubmitting
                 ? mode === "login"
@@ -475,6 +681,8 @@ function AuthScreen({ onLoggedIn }) {
                     type="button"
                     onClick={() => {
                       setError("");
+                      setNotice("");
+                      setUnverifiedEmail("");
                       setMode("register");
                     }}
                   >
@@ -499,6 +707,7 @@ function AuthScreen({ onLoggedIn }) {
             </div>
           </form>
         </Card>
+        )}
       </div>
     </div>
   );
@@ -659,6 +868,7 @@ function AppTopBar({ onGoHome, onGoForYou, onOpenSearch, activeScreen }) {
           >
             <AppLogo className="cornerLogo cornerLogoHome" />
           </button>
+          <TopBarWalletButton />
         </div>
         <div className="topNavTabs">
           {onOpenSearch ? (
@@ -697,6 +907,14 @@ function AppTopBar({ onGoHome, onGoForYou, onOpenSearch, activeScreen }) {
           >
             For you
           </button>
+          <button
+            type="button"
+            className={`topNavTab ${activeScreen === "market" ? "topNavTabActive" : ""}`}
+            onClick={() => window.dispatchEvent(new CustomEvent("sc22-open-market"))}
+          >
+            Market
+          </button>
+          <NotificationBell />
         </div>
       </div>
     </div>
@@ -713,20 +931,6 @@ function HomeScreen({
   onOpenAccount,
   onOpenSearch,
 }) {
-  const { songs: librarySongs, loading: libraryLoading } = useLibrarySongs(session.user.email);
-  const { songs: allSongs, loading: allSongsLoading } = useAllSongs();
-  const { likedKeys, loading: likedKeysLoading } = useLikedSongIds(session.user.email);
-  const likedSongs = React.useMemo(
-    () => allSongs.filter((song) => likedKeys.has(song.id)),
-    [allSongs, likedKeys],
-  );
-  const likedLoading = allSongsLoading || likedKeysLoading;
-  const {
-    playlists,
-    loading: playlistsLoading,
-    createPlaylist,
-    addSongToPlaylist,
-  } = usePlaylists(session.user.email);
 
   return (
     <div className="homeViewport">
@@ -739,39 +943,31 @@ function HomeScreen({
         />
 
         <div className="content contentHome">
-          <div className="hero heroHome">
-            <div className="heroEyebrow">Main window</div>
-            <div className="heroTitle">
-              <span className="heroTitleText">Welcome back, </span>
-              <button
-                type="button"
-                className="heroNameButton"
-                onClick={onOpenAccount}
-                aria-label={`Open ${formatHandle(session.user.name)} personal account`}
-              >
-                {formatHandle(session.user.name)}.
-              </button>
+          <div className="hero heroHome heroHomeWithAvatar">
+            <Avatar3D
+              src={getAvatarUrl(session.user.email, session.user.avatarUrl)}
+              size={104}
+              onClick={onOpenAccount}
+              label={`Open ${formatHandle(session.user.name)} personal account`}
+            />
+            <div className="heroHomeText">
+              <div className="heroEyebrow">Main window</div>
+              <div className="heroTitle">
+                <span className="heroTitleText">Welcome back, </span>
+                <button
+                  type="button"
+                  className="heroNameButton"
+                  onClick={onOpenAccount}
+                  aria-label={`Open ${formatHandle(session.user.name)} personal account`}
+                >
+                  {formatHandle(session.user.name)}.
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="homeSectionStack">
-            <div className="bottomSection homeMainSection">
-              <LibraryArea
-                songs={librarySongs}
-                loading={libraryLoading}
-                playlists={playlists}
-                playlistsLoading={playlistsLoading}
-                likedSongs={likedSongs}
-                likedLoading={likedLoading}
-                allSongs={allSongs}
-                allSongsLoading={allSongsLoading}
-                onPlaySong={onPlaySong}
-                onAddToQueue={onAddToQueue}
-                onPlayFromList={onPlayFromList}
-                onCreatePlaylist={createPlaylist}
-                onAddSongToPlaylist={addSongToPlaylist}
-              />
-            </div>
+            <MyCollection onPlaySong={onPlaySong} viewerEmail={session.user.email} />
 
             <div className="bottomSection homeMainSection">
               <div className="sectionTitleRow">
@@ -812,6 +1008,7 @@ function ForYouScreen({
   const viewerEmail = session.user.email;
   const { songs, loading } = useFeed(viewerEmail);
   const { playlists, addSongToPlaylist } = usePlaylists(viewerEmail);
+  const { ownedSongIds } = useHoldings();
 
   return (
     <div className="homeViewport">
@@ -839,6 +1036,7 @@ function ForYouScreen({
                   onOpenProfile={onOpenProfile}
                   playlists={playlists}
                   onAddSongToPlaylist={addSongToPlaylist}
+                  ownsCopy={ownedSongIds.has(song.id)}
                 />
               ))
             : null}
@@ -858,6 +1056,7 @@ function ForYouCard({
   onOpenProfile,
   playlists,
   onAddSongToPlaylist,
+  ownsCopy = false,
 }) {
   const [liked, setLiked] = React.useState(Boolean(song.likedByViewer));
   const [likeCount, setLikeCount] = React.useState(
@@ -960,7 +1159,7 @@ function ForYouCard({
   }
 
   return (
-    <div className="forYouPage">
+    <div className={`forYouPage ${song.edition ? "forYouPageHasEdition" : ""}`}>
       <button
         type="button"
         className="forYouArtworkButton"
@@ -987,6 +1186,16 @@ function ForYouCard({
                 #{tag}
               </span>
             ))}
+          </div>
+        ) : null}
+        {song.edition ? (
+          <div className="forYouEditionRow">
+            <BuyCopyButton
+              song={song}
+              compact
+              owned={ownsCopy}
+              isArtist={normalizeEmail(song.ownerEmail) === normalizeEmail(viewerEmail)}
+            />
           </div>
         ) : null}
       </div>
@@ -1086,6 +1295,16 @@ function ForYouCard({
               </div>
             </div>
             <div className="songOptionsTitle">Options</div>
+            <button
+              type="button"
+              className="secondaryButton songOptionsQueueButton"
+              onClick={() => {
+                setOptionsOpen(false);
+                openSongDetails(song);
+              }}
+            >
+              ⓘ Song info
+            </button>
             <button
               type="button"
               className="secondaryButton songOptionsQueueButton"
@@ -1434,6 +1653,8 @@ function usePlaylists(email) {
 function PersonalAvatarPanel({ user, isOwner, onChangeAvatar }) {
   const inputRef = React.useRef(null);
   const [error, setError] = React.useState("");
+  const [editorOpen, setEditorOpen] = React.useState(false);
+  const isComic = Boolean(avatarConfigFromUrl(user.avatarUrl));
 
   function onSelectFile(e) {
     const file = e.target.files?.[0];
@@ -1462,16 +1683,38 @@ function PersonalAvatarPanel({ user, isOwner, onChangeAvatar }) {
 
   return (
     <div className="personalAvatarBlock">
-      <img className="personalAvatar" src={user.avatarUrl} alt="" />
+      <img className={`personalAvatar ${isComic ? "personalAvatarComic" : ""}`} src={user.avatarUrl} alt="" />
       {isOwner ? (
         <div className="personalAvatarActions">
           <button
             type="button"
             className="secondaryButton personalMiniButton"
+            onClick={() => setEditorOpen(true)}
+          >
+            Edit avatar
+          </button>
+          <button
+            type="button"
+            className="secondaryButton personalMiniButton"
             onClick={() => inputRef.current?.click()}
           >
-            Change
+            Photo
           </button>
+          {editorOpen ? (
+            <ModalPortal>
+              <div className="modalBackdrop" onClick={() => setEditorOpen(false)}>
+                <div className="modalCard comicEditorCard" onClick={(e) => e.stopPropagation()}>
+                  <div className="modalTitle">Your comic avatar</div>
+                  <ComicAvatarEditor
+                    email={user.email}
+                    currentUrl={user.avatarUrl}
+                    onSave={(url) => onChangeAvatar(url)}
+                    onClose={() => setEditorOpen(false)}
+                  />
+                </div>
+              </div>
+            </ModalPortal>
+          ) : null}
           {error ? <div className="heroAvatarError">{error}</div> : null}
           <input
             ref={inputRef}
@@ -1498,6 +1741,10 @@ function PersonalAccountLayout({
   onChangeAvatar,
 }) {
   const { hasSong, buySong, removeSong } = useSongLibrary(viewerEmail);
+  const [profileTab, setProfileTab] = React.useState("songs");
+  const collection = useProfileCollection(user?.email);
+  React.useEffect(() => setProfileTab("songs"), [user?.email]);
+  const { ownedSongIds } = useHoldings();
   const [subscribed, setSubscribed] = React.useState(Boolean(user?.isSubscribed));
   const [subscriberCount, setSubscriberCount] = React.useState(
     typeof user?.subscriberCount === "number" ? user.subscriberCount : getBaseSubscriberCount(user?.email),
@@ -1599,8 +1846,25 @@ function PersonalAccountLayout({
             {actionError ? <div className="heroAvatarError">{actionError}</div> : null}
 
             <div className="sectionTitleRow profileSectionRow">
-              <div className="sectionTitle">Songs</div>
-              {isOwner ? (
+              <div className="profileTabs" role="tablist" aria-label="Profile sections">
+                {[
+                  ["songs", "Songs", loading ? null : songs.length],
+                  ["collection", "Collection", collection.loading ? null : collection.items.length],
+                ].map(([value, label, count]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={profileTab === value}
+                    className={`profileTab ${profileTab === value ? "isActive" : ""}`}
+                    onClick={() => setProfileTab(value)}
+                  >
+                    {label}
+                    {count != null ? <span className="profileTabCount">{count}</span> : null}
+                  </button>
+                ))}
+              </div>
+              {isOwner && profileTab === "songs" ? (
                 <button
                   className="glassIconButton"
                   type="button"
@@ -1611,6 +1875,9 @@ function PersonalAccountLayout({
               ) : null}
             </div>
 
+            {profileTab === "collection" ? (
+              <ProfileCollection data={collection} isOwner={isOwner} viewerEmail={viewerEmail} onPlaySong={onPlaySong} />
+            ) : (
             <div className="profileSongList">
               {loading ? <div className="emptyState">Loading songs…</div> : null}
               {!loading && !songs.length ? (
@@ -1626,10 +1893,9 @@ function PersonalAccountLayout({
                     const confirming = confirmDeleteId === song.id;
                     return (
                       <div key={song.id} className="personalSongRow">
-                        <button
-                          type="button"
-                          className="personalSongMain"
-                          onClick={() => onPlaySong(song, { toggle: song.id === nowPlaying?.id })}
+                        <div
+                          className="personalSongMain songPlayRow"
+                          {...songPlayRowProps(song, () => onPlaySong(song, { toggle: song.id === nowPlaying?.id }))}
                         >
                           {song.artworkFileId ? (
                             <img
@@ -1653,7 +1919,11 @@ function PersonalAccountLayout({
                               </div>
                             ) : null}
                           </div>
-                        </button>
+                          <span className="songRowButtons">
+                            <AddToQueueButton song={song} />
+                            <SongInfoButton song={song} />
+                          </span>
+                        </div>
                         {isOwner && confirming ? (
                           <div className="personalSongDeleteConfirm">
                             <button
@@ -1675,6 +1945,11 @@ function PersonalAccountLayout({
                           </div>
                         ) : (
                           <div className="personalSongActions">
+                            {isOwner ? (
+                              <SellCopiesButton song={song} />
+                            ) : (
+                              <BuyCopyButton song={song} owned={ownedSongIds.has(song.id)} />
+                            )}
                             <button
                               type="button"
                               className={`secondaryButton personalBuyButton ${
@@ -1706,7 +1981,7 @@ function PersonalAccountLayout({
                                     : "Adding…"
                                   : inLibrary
                                     ? "In library"
-                                    : "Buy"}
+                                    : "Save"}
                             </button>
                             {isOwner ? (
                               <button
@@ -1725,7 +2000,17 @@ function PersonalAccountLayout({
                   })
                 : null}
             </div>
+            )}
           </div>
+          {isOwner ? (
+            <div className="profileCard personalAccountCard copiesCard">
+              <CopiesPanel />
+              <div className="studioAlbumRow">
+                <span className="copiesMuted">Artist Studio: sell several of your songs together as one album.</span>
+                <ReleaseAlbumButton email={user.email} />
+              </div>
+            </div>
+          ) : null}
         </div>
         {isOwner ? <AddSongModal email={user.email} /> : null}
       </div>
@@ -1844,14 +2129,45 @@ function NowPlayingDock({
   onPlayQueueItem,
 }) {
   const [queueOpen, setQueueOpen] = React.useState(false);
+  const stream = useStreamSource(song);
 
   React.useEffect(() => {
     if (!song) setQueueOpen(false);
   }, [song]);
 
+  // The stream URL (signed full track or preview) resolves asynchronously.
+  React.useEffect(() => {
+    if (stream.src && audioRef?.current) audioRef.current.play().catch(() => {});
+  }, [stream.src]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Publish the player's height (--player-space) so pages like For you keep clear of it.
+  const dockRef = React.useRef(null);
+  const hasSong = Boolean(song);
+  React.useLayoutEffect(() => {
+    const root = document.documentElement;
+    const el = dockRef.current;
+    if (!el) {
+      root.style.setProperty("--player-space", "0px");
+      return undefined;
+    }
+    const update = () => {
+      const top = el.getBoundingClientRect().top;
+      root.style.setProperty("--player-space", `${Math.max(0, Math.ceil(window.innerHeight - top))}px`);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+      root.style.setProperty("--player-space", "0px");
+    };
+  }, [hasSong]);
+
   if (!song) return null;
   return (
-    <div className="nowPlayingDock">
+    <div className="nowPlayingDock" ref={dockRef}>
       <button type="button" className="nowPlayingArtworkButton" onClick={() => onPlaySong(song, { toggle: true })}>
         {song.artworkFileId ? (
           <img className="nowPlayingArtwork" src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
@@ -1872,8 +2188,14 @@ function NowPlayingDock({
           className="nowPlayingAudio"
           controls
           preload="metadata"
-          src={`${API_BASE}/api/audio/${song.audioFileId}`}
+          src={stream.src || undefined}
         />
+        {stream.preview ? (
+          <div className="nowPlayingPreview">
+            <span>30-second preview</span>
+            <BuyCopyButton song={song} compact />
+          </div>
+        ) : null}
       </div>
       <div className="nowPlayingControls">
         <button
@@ -2000,25 +2322,64 @@ function NowPlayingDock({
   );
 }
 
+// Duration lets the server cut an accurate 30-second preview for songs on sale.
+function readAudioDuration(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const el = new Audio();
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(value) ? value : 0);
+    };
+    el.preload = "metadata";
+    el.onloadedmetadata = () => done(el.duration);
+    el.onerror = () => done(0);
+    setTimeout(() => done(el.duration), 5000);
+    el.src = url;
+  });
+}
+
+let albumTrackKey = 0;
+const newAlbumTrack = () => ({ key: ++albumTrackKey, title: "", file: null });
+
 function AddSongModal({ email }) {
   const [open, setOpen] = React.useState(false);
+  const [releaseType, setReleaseType] = React.useState("single");
+  const [tracks, setTracks] = React.useState(() => [newAlbumTrack(), newAlbumTrack()]);
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [tags, setTags] = React.useState("");
   const [artwork, setArtwork] = React.useState(null);
   const [audio, setAudio] = React.useState(null);
+  const [pricePln, setPricePln] = React.useState("19");
+  const [priceEth, setPriceEth] = React.useState("0.002");
+  const [copies, setCopies] = React.useState("100");
+  const [royalty, setRoyalty] = React.useState("5");
+  const [rights, setRights] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  const config = useNftConfig();
+  const chain = config?.mode === "chain";
 
   React.useEffect(() => {
     function onOpen() {
       setOpen(true);
       setError("");
+      setReleaseType("single");
+      setTracks([newAlbumTrack(), newAlbumTrack()]);
       setTitle("");
       setDescription("");
       setTags("");
       setArtwork(null);
       setAudio(null);
+      setPricePln("19");
+      setPriceEth("0.002");
+      setCopies("100");
+      setRoyalty("5");
+      setRights(false);
     }
     window.addEventListener("open-add-song", onOpen);
     return () => window.removeEventListener("open-add-song", onOpen);
@@ -2027,12 +2388,42 @@ function AddSongModal({ email }) {
   async function onSubmit(e) {
     e.preventDefault();
     setError("");
+    const isAlbum = releaseType === "album";
     if (!title.trim()) {
-      setError("Enter a title.");
+      setError(isAlbum ? "Enter the album title." : "Enter a title.");
       return;
     }
-    if (!audio) {
+    if (isAlbum) {
+      if (tracks.length < 2) {
+        setError("An album needs at least two tracks.");
+        return;
+      }
+      const missing = tracks.findIndex((t) => !t.title.trim() || !t.file);
+      if (missing >= 0) {
+        setError(`Track ${missing + 1} needs a title and an audio file.`);
+        return;
+      }
+    } else if (!audio) {
       setError("Select a WAV/MP3 file.");
+      return;
+    }
+    const price = Number(String(pricePln).replace(",", "."));
+    if (!Number.isFinite(price) || price < 2 || price > 10000) {
+      setError("Price must be between 2 and 10 000 zł.");
+      return;
+    }
+    const copyCount = Number(copies);
+    if (!Number.isInteger(copyCount) || copyCount < 1 || copyCount > 1000000) {
+      setError("Number of copies must be a whole number from 1 to 1 000 000.");
+      return;
+    }
+    const royaltyPct = Number(String(royalty).replace(",", "."));
+    if (!Number.isFinite(royaltyPct) || royaltyPct < 0 || royaltyPct > 10) {
+      setError("Resale royalty must be between 0% and 10%.");
+      return;
+    }
+    if (!rights) {
+      setError("Confirm you hold the rights to this music.");
       return;
     }
     setBusy(true);
@@ -2042,8 +2433,26 @@ function AddSongModal({ email }) {
       fd.set("title", title.trim());
       fd.set("description", description.trim());
       fd.set("tags", tags.trim());
+      fd.set("pricePln", String(price));
+      fd.set("maxSupply", String(copyCount));
+      fd.set("royaltyBps", String(Math.round(royaltyPct * 100)));
+      if (chain) fd.set("priceEth", String(priceEth).replace(",", ".").trim());
+      fd.set("acceptTerms", "true");
       if (artwork) fd.set("artwork", artwork);
-      fd.set("audio", audio);
+      if (isAlbum) {
+        fd.set("releaseType", "album");
+        for (const [i, t] of tracks.entries()) {
+          fd.set(`track_${i}_title`, t.title.trim());
+          const d = await readAudioDuration(t.file);
+          if (d) fd.set(`track_${i}_duration`, String(Math.round(d)));
+        }
+        // Files last, so the server has every track's fields when the uploads arrive.
+        tracks.forEach((t, i) => fd.set(`track_${i}_audio`, t.file));
+      } else {
+        const durationSec = await readAudioDuration(audio);
+        if (durationSec) fd.set("durationSec", String(Math.round(durationSec)));
+        fd.set("audio", audio);
+      }
       const res = await fetch(`${API_BASE}/api/songs`, { method: "POST", body: fd });
       if (!res.ok) {
         const msg = await readErrorMessage(res);
@@ -2052,6 +2461,7 @@ function AddSongModal({ email }) {
       }
       setOpen(false);
       window.dispatchEvent(new CustomEvent("refresh-songs"));
+      emitNftRefresh();
     } finally {
       setBusy(false);
     }
@@ -2062,10 +2472,32 @@ function AddSongModal({ email }) {
     <ModalPortal>
     <div className="modalBackdrop" onClick={() => setOpen(false)}>
       <div className="modalCard" onClick={(e) => e.stopPropagation()}>
-        <div className="modalTitle">Add song</div>
+        <div className="modalTitle">{releaseType === "album" ? "Add album" : "Add song"}</div>
         <form className="form" onSubmit={onSubmit}>
-          <Field label="Title">
-            <input placeholder="Song title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <div className="releaseTypeSwitch" role="radiogroup" aria-label="Release type">
+            {[
+              ["single", "Single", "One song, one NFT"],
+              ["album", "Album", "Several songs, one NFT"],
+            ].map(([value, label, hint]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={releaseType === value}
+                className={`releaseTypeOption ${releaseType === value ? "isActive" : ""}`}
+                onClick={() => setReleaseType(value)}
+              >
+                <span className="releaseTypeLabel">{label}</span>
+                <span className="releaseTypeHint">{hint}</span>
+              </button>
+            ))}
+          </div>
+          <Field label={releaseType === "album" ? "Album title" : "Title"}>
+            <input
+              placeholder={releaseType === "album" ? "Album title" : "Song title"}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
           </Field>
           <Field label="Description">
             <textarea placeholder="Short description" value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -2077,19 +2509,114 @@ function AddSongModal({ email }) {
               onChange={(e) => setTags(e.target.value)}
             />
           </Field>
-          <Field label="Artwork">
+          <Field label={releaseType === "album" ? "Album cover" : "Artwork"}>
             <input type="file" accept="image/*" onChange={(e) => setArtwork(e.target.files?.[0] || null)} />
           </Field>
-          <Field label="Audio (wav/mp3)">
-            <input type="file" accept="audio/wav,audio/mpeg" onChange={(e) => setAudio(e.target.files?.[0] || null)} />
-          </Field>
+          {releaseType === "album" ? (
+            <div className="albumTracks">
+              <div className="albumTracksHeading">
+                Tracks <span className="albumTracksCount">{tracks.length}</span>
+              </div>
+              <ol className="albumTrackList">
+                {tracks.map((t, i) => (
+                  <li key={t.key} className="albumTrackItem">
+                    <span className="albumTrackNo">{i + 1}</span>
+                    <div className="albumTrackFields">
+                      <input
+                        placeholder={`Track ${i + 1} title`}
+                        aria-label={`Track ${i + 1} title`}
+                        value={t.title}
+                        onChange={(e) =>
+                          setTracks((all) => all.map((x) => (x.key === t.key ? { ...x, title: e.target.value } : x)))
+                        }
+                      />
+                      <input
+                        type="file"
+                        accept="audio/wav,audio/mpeg"
+                        aria-label={`Track ${i + 1} audio`}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          setTracks((all) =>
+                            all.map((x) =>
+                              x.key === t.key
+                                ? { ...x, file, title: x.title || (file ? file.name.replace(/\.[^.]+$/, "") : "") }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="albumTrackRemove"
+                      aria-label={`Remove track ${i + 1}`}
+                      disabled={tracks.length <= 2}
+                      onClick={() => setTracks((all) => all.filter((x) => x.key !== t.key))}
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                className="secondaryButton albumAddTrack"
+                disabled={tracks.length >= 50}
+                onClick={() => setTracks((all) => [...all, newAlbumTrack()])}
+              >
+                + Add track
+              </button>
+            </div>
+          ) : (
+            <Field label="Audio (wav/mp3)">
+              <input type="file" accept="audio/wav,audio/mpeg" onChange={(e) => setAudio(e.target.files?.[0] || null)} />
+            </Field>
+          )}
+          <div className="addSongNftHeading">NFT edition</div>
+          <div className="albumFieldsRow">
+            <Field label="Price (zł)">
+              <input inputMode="decimal" value={pricePln} onChange={(e) => setPricePln(e.target.value)} />
+            </Field>
+            <Field label="Number of copies">
+              <input inputMode="numeric" value={copies} onChange={(e) => setCopies(e.target.value.replace(/[^0-9]/g, ""))} />
+            </Field>
+          </div>
+          <div className="albumFieldsRow">
+            {chain ? (
+              <Field label="Price in ETH">
+                <input inputMode="decimal" value={priceEth} onChange={(e) => setPriceEth(e.target.value)} />
+              </Field>
+            ) : null}
+            <Field label="Resale royalty (%, max 10)">
+              <input inputMode="decimal" value={royalty} onChange={(e) => setRoyalty(e.target.value)} />
+            </Field>
+          </div>
+          <div className="purchaseNote">
+            {releaseType === "album" ? (
+              <>
+                The whole album is one NFT: only {copies || "…"} copies will ever exist, and one copy unlocks all{" "}
+                {tracks.length} tracks. Everyone else hears a {config?.previewSeconds ?? 30}-second preview of each track.
+                Once a copy is sold, the album&apos;s tracks can&apos;t be deleted.
+              </>
+            ) : (
+              <>
+                Every song is released as an NFT: only {copies || "…"} copies will ever exist. Buyers own a copy and get the
+                full track; everyone else hears a {config?.previewSeconds ?? 30}-second preview. Once a copy is sold, the song
+                can&apos;t be deleted.
+              </>
+            )}
+          </div>
+          <label className="purchaseConsent">
+            <input type="checkbox" checked={rights} onChange={(e) => setRights(e.target.checked)} />
+            <span>I own the rights to this recording and composition (or have a licence to sell it).</span>
+          </label>
           {error ? <div className="error">{error}</div> : null}
           <div className="modalActions">
             <button type="button" className="secondaryButton" onClick={() => setOpen(false)}>
               Cancel
             </button>
             <button className="primaryButton" disabled={busy}>
-              {busy ? "Saving…" : "Save"}
+              {busy ? "Publishing…" : releaseType === "album" ? "Publish album NFT" : "Publish NFT"}
             </button>
           </div>
         </form>
@@ -2100,6 +2627,10 @@ function AddSongModal({ email }) {
 }
 
 function SongArea({ email, onPlaySong }) {
+  return <OwnSongList email={email} onPlaySong={onPlaySong} />;
+}
+
+function OwnSongList({ email, onPlaySong }) {
   const { songs, loading, reload } = useSongs(email);
   const { hasSong, buySong, removeSong } = useSongLibrary(email);
   const [busySongId, setBusySongId] = React.useState("");
@@ -2134,10 +2665,9 @@ function SongArea({ email, onPlaySong }) {
         const confirming = confirmDeleteId === s.id;
         return (
           <div key={s.id} className="songLibraryRow">
-            <button
-              type="button"
-              className="songMiniItem songMiniMainButton"
-              onClick={() => onPlaySong(s, { toggle: true })}
+            <div
+              className="songMiniItem songMiniMainButton songPlayRow"
+              {...songPlayRowProps(s, () => onPlaySong(s, { toggle: true }))}
             >
               <div className="songMiniThumb" aria-hidden="true">
                 {s.artworkFileId ? (
@@ -2147,7 +2677,11 @@ function SongArea({ email, onPlaySong }) {
                 )}
               </div>
               <div className="songMiniTitle">{s.title}</div>
-            </button>
+              <span className="songRowButtons">
+                <AddToQueueButton song={s} />
+                <SongInfoButton song={s} />
+              </span>
+            </div>
             <div className="songLibraryActions">
               {confirming ? (
                 <>
@@ -2350,10 +2884,9 @@ function LibrarySongRow({
   return (
     <div className="songLibraryRow">
       <div className="songLibraryCard">
-        <button
-          type="button"
-          className="songMiniItem songLibraryItem"
-          onClick={() => onPlaySong(song, { toggle: true })}
+        <div
+          className="songMiniItem songLibraryItem songPlayRow"
+          {...songPlayRowProps(song, () => onPlaySong(song, { toggle: true }))}
           {...longPress}
         >
           <div className="songMiniThumb" aria-hidden="true">
@@ -2369,7 +2902,7 @@ function LibrarySongRow({
               {formatHandle(song.ownerName || song.ownerEmail || "user")}
             </div>
           </div>
-        </button>
+        </div>
         <button
           type="button"
           className="secondaryButton songMenuTrigger"
@@ -2399,6 +2932,16 @@ function LibrarySongRow({
               </div>
             </div>
             <div className="songOptionsTitle">Options</div>
+            <button
+              type="button"
+              className="secondaryButton songOptionsQueueButton"
+              onClick={() => {
+                onCloseMenu();
+                openSongDetails(song);
+              }}
+            >
+              ⓘ Song info
+            </button>
             <button
               type="button"
               className="secondaryButton songOptionsQueueButton"
@@ -2634,15 +3177,14 @@ function LibraryArea({
             ) : (
               <div className="playlistContentsList">
                 {openPlaylistSongs.map((song, songIndex) => (
-                  <button
+                  <div
                     key={song.id}
-                    type="button"
-                    className="songMiniItem playlistContentsItem"
-                    onClick={() =>
+                    className="songMiniItem playlistContentsItem songPlayRow"
+                    {...songPlayRowProps(song, () =>
                       onPlayFromList
                         ? onPlayFromList(openPlaylistSongs, songIndex)
-                        : onPlaySong(song, { toggle: true })
-                    }
+                        : onPlaySong(song, { toggle: true }),
+                    )}
                   >
                     <div className="songMiniThumb" aria-hidden="true">
                       {song.artworkFileId ? (
@@ -2657,7 +3199,11 @@ function LibraryArea({
                         {formatHandle(song.ownerName || song.ownerEmail || "user")}
                       </div>
                     </div>
-                  </button>
+                    <span className="songRowButtons">
+                      <AddToQueueButton song={song} />
+                      <SongInfoButton song={song} />
+                    </span>
+                  </div>
                 ))}
               </div>
             )}
@@ -2844,11 +3390,7 @@ function SearchOverlay({
                     onClick={() => openProfileAndClose(artist.email)}
                   >
                     <div className="songMiniThumb searchArtistThumb" aria-hidden="true">
-                      {artist.avatarUrl ? (
-                        <img src={artist.avatarUrl} alt="" />
-                      ) : (
-                        <div className="songMiniThumbPlaceholder" />
-                      )}
+                      <img src={getAvatarUrl(artist.email, artist.avatarUrl)} alt="" />
                     </div>
                     <div className="songMiniMeta">
                       <div className="songMiniTitle">
@@ -2953,7 +3495,24 @@ export default function App() {
   const [session, setSession] = React.useState(() => readSession());
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [screen, setScreen] = React.useState("for-you");
+  React.useEffect(() => {
+    const open = () => setScreen("market");
+    window.addEventListener("sc22-open-market", open);
+    return () => window.removeEventListener("sc22-open-market", open);
+  }, []);
   const [profileEmail, setProfileEmail] = React.useState("");
+  React.useEffect(() => {
+    // Names in the marketplace (history, offers, artist) open profiles through this event.
+    const open = (e) => {
+      const email = e?.detail?.email;
+      if (!email) return;
+      setProfileEmail(email);
+      setScreen("profile");
+      window.scrollTo?.(0, 0);
+    };
+    window.addEventListener("sc22-open-profile", open);
+    return () => window.removeEventListener("sc22-open-profile", open);
+  }, []);
   const [nowPlaying, setNowPlaying] = React.useState(null);
   const [queue, setQueue] = React.useState([]);
   const audioRef = React.useRef(null);
@@ -2991,6 +3550,23 @@ export default function App() {
     },
     [nowPlaying],
   );
+
+  // Queue buttons anywhere in the app (song rows, song details) send this event.
+  React.useEffect(() => {
+    function onQueueEvent(e) {
+      const song = e.detail?.song;
+      if (!song?.audioFileId) return;
+      const startsNow = !nowPlaying;
+      onAddToQueue(song);
+      window.dispatchEvent(
+        new CustomEvent("sc22-toast", {
+          detail: { text: startsNow ? `Playing “${song.title}”` : `Added “${song.title}” to queue` },
+        }),
+      );
+    }
+    window.addEventListener("sc22-add-to-queue", onQueueEvent);
+    return () => window.removeEventListener("sc22-add-to-queue", onQueueEvent);
+  }, [nowPlaying, onAddToQueue]);
 
   const onClearNowPlaying = React.useCallback(() => {
     const audio = audioRef.current;
@@ -3044,7 +3620,7 @@ export default function App() {
   React.useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !nowPlaying?.audioFileId) return;
-    void audio.play();
+    audio.play().catch(() => {});
 
     function handleEnded() {
       playNextInQueue();
@@ -3057,7 +3633,10 @@ export default function App() {
     if (!session?.user?.email) return;
     const res = await fetch(`${API_BASE}/api/avatar`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+      },
       body: JSON.stringify({
         email: normalizeEmail(session.user.email),
         avatarUrl,
@@ -3077,7 +3656,7 @@ export default function App() {
       return next;
     });
     window.dispatchEvent(new CustomEvent("refresh-profile"));
-  }, [session?.user?.email]);
+  }, [session?.user?.email, session?.token]);
 
   function onLogout() {
     clearSession();
@@ -3088,6 +3667,9 @@ export default function App() {
   if (screen === "for-you") {
     return (
       <div className="appShellPersistentPlayer">
+        <PurchaseReturnBanner />
+        <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
+        <QueueToast />
         <ForYouScreen
           session={session}
           nowPlaying={nowPlaying}
@@ -3134,6 +3716,9 @@ export default function App() {
   if (screen === "profile") {
     return (
       <div className="appShellPersistentPlayer">
+        <PurchaseReturnBanner />
+        <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
+        <QueueToast />
         <ProfileScreen
           email={profileEmail}
           viewerEmail={session.user.email}
@@ -3161,9 +3746,57 @@ export default function App() {
       </div>
     );
   }
+  if (screen === "market") {
+    return (
+      <div className="appShellPersistentPlayer">
+        <PurchaseReturnBanner />
+        <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
+        <QueueToast />
+        <div className="homeViewport">
+          <div className="page pageHome">
+            <AppTopBar
+              onGoHome={() => setScreen("home")}
+              onGoForYou={() => setScreen("for-you")}
+              onOpenSearch={() => setSearchOpen(true)}
+              activeScreen="market"
+            />
+            <div className="content contentHome">
+              <div className="hero heroHome">
+                <div className="heroEyebrow">Digital albums</div>
+                <div className="heroTitle">
+                  <span className="heroTitleText">Collect music.</span>
+                </div>
+              </div>
+              <div className="homeSectionStack">
+                <MarketPanel onPlaySong={onPlaySong} viewerEmail={session.user.email} />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="globalNowPlayingShell">
+          <NowPlayingDock
+            song={nowPlaying}
+            onPlaySong={onPlaySong}
+            onClear={onClearNowPlaying}
+            audioRef={audioRef}
+            nextInQueue={queue[0] || null}
+            queueCount={queue.length}
+            onSkipNext={playNextInQueue}
+            queue={queue}
+            onMoveQueueItem={moveQueueItem}
+            onRemoveQueueItem={removeQueueItem}
+            onPlayQueueItem={playQueueItem}
+          />
+        </div>
+      </div>
+    );
+  }
   if (screen === "account") {
     return (
       <div className="appShellPersistentPlayer">
+        <PurchaseReturnBanner />
+        <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
+        <QueueToast />
         <AccountScreen
           viewerEmail={session.user.email}
           user={session.user}
@@ -3193,6 +3826,9 @@ export default function App() {
   }
   return (
     <div className="appShellPersistentPlayer">
+        <PurchaseReturnBanner />
+        <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
+        <QueueToast />
       <HomeScreen
         session={session}
         onLogout={onLogout}

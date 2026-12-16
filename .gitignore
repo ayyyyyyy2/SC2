@@ -1,3 +1,10 @@
 node_modules/
 dist/
 .env
+
+# macOS metadata, local debug and editor files
+._*
+.DS_Store
+.dbg/
+.claude/
+contracts/.env
