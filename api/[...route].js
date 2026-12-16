@@ -75,6 +75,7 @@ function getMongoUri() {
   const candidates = [
     process.env.MONGODB_URI,
     process.env.MONGO_URI,
+    process.env.MONGODB_URL,
     process.env.MONGO_URL,
     process.env.DATABASE_URL,
     process.env.VITE_MONGODB_URI,
@@ -93,7 +94,7 @@ function getMongoUri() {
       typeof found === "string" ? found.slice(0, 18) : null,
   });
   // #endregion
-  if (!found) throw new Error("MONGODB_URI not set");
+  if (!found) throw new Error("MONGODB_URI not set (add it in Vercel → Settings → Environment Variables, then redeploy)");
   return found.trim();
 }
 

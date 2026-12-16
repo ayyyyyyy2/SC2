@@ -55,6 +55,7 @@ function writeText(res, status, text, extraHeaders) {
   const candidates = [
     process.env.MONGODB_URI,
     process.env.MONGO_URI,
+    process.env.MONGODB_URL,
     process.env.MONGO_URL,
     process.env.DATABASE_URL,
     process.env.VITE_MONGODB_URI,
@@ -62,7 +63,7 @@ function writeText(res, status, text, extraHeaders) {
   const found = candidates.find(
     (value) => typeof value === "string" && value.trim().length > 0,
   );
-  if (!found) throw new Error("MONGODB_URI not set");
+  if (!found) throw new Error("MONGODB_URI not set (add it in Vercel → Settings → Environment Variables, then redeploy)");
   return found.trim();
 }
 
