@@ -624,8 +624,9 @@ function safeResolve(distRoot, urlPathname) {
   return resolved;
 }
 
-export function createAppServer() {
-  return http.createServer((req, res) => {
+// One request handler for both places the app runs: the local Node server (below) and
+// the Vercel function (api/index.js), so the live site never drifts from local.
+export function handleRequest(req, res) {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -1643,7 +1644,10 @@ export function createAppServer() {
       res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Internal Server Error");
     }
-  });
+}
+
+export function createAppServer() {
+  return http.createServer(handleRequest);
 }
 
 export function start({ port } = {}) {

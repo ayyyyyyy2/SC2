@@ -143,16 +143,19 @@ function avatarStorageKey(email) {
   return `${AVATAR_STORAGE_PREFIX}${normalizeEmail(email)}`;
 }
 
-function readStoredAvatar(email) {
-  if (!email) return "";
-  return localStorage.getItem(avatarStorageKey(email)) || "";
+// Avatars live in the database only. Older app versions kept a browser copy; drop it so a
+// stale copy can never override what the account has saved.
+function clearStoredAvatar(email) {
+  try {
+    if (email) localStorage.removeItem(avatarStorageKey(email));
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 function getAvatarUrl(email, preferredAvatarUrl) {
   const customAvatar =
-    typeof preferredAvatarUrl === "string" && preferredAvatarUrl.trim()
-      ? preferredAvatarUrl.trim()
-      : readStoredAvatar(email);
+    typeof preferredAvatarUrl === "string" && preferredAvatarUrl.trim() ? preferredAvatarUrl.trim() : "";
   if (customAvatar) return customAvatar;
   // Everyone gets a comic avatar until they make their own or upload a photo.
   return defaultAvatarUrl(normalizeEmail(email));
@@ -3628,6 +3631,38 @@ export default function App() {
     audio.addEventListener("ended", handleEnded);
     return () => audio.removeEventListener("ended", handleEnded);
   }, [nowPlaying?.audioFileId, playNextInQueue]);
+
+  // Keep your own avatar in sync with the database (e.g. changed on another device).
+  const sessionEmail = session?.user?.email;
+  React.useEffect(() => {
+    if (!sessionEmail) return undefined;
+    clearStoredAvatar(sessionEmail);
+    let cancelled = false;
+    const sync = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/user?email=${encodeURIComponent(normalizeEmail(sessionEmail))}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || typeof data?.avatarUrl !== "string") return;
+        setSession((prev) => {
+          if (!prev?.user?.email || (prev.user.avatarUrl || "") === data.avatarUrl) return prev;
+          const user = normalizeUser({ ...prev.user, avatarUrl: data.avatarUrl });
+          if (!user) return prev;
+          const next = { ...prev, user };
+          writeSession(next);
+          return next;
+        });
+      } catch {
+        /* offline: keep what we have */
+      }
+    };
+    void sync();
+    window.addEventListener("focus", sync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", sync);
+    };
+  }, [sessionEmail]);
 
   const onChangeAvatar = React.useCallback(async (avatarUrl) => {
     if (!session?.user?.email) return;
