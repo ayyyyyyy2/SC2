@@ -389,6 +389,14 @@ async function streamAudio(req, res, id) {
 
 export default async function handler(req, res) {
   const url = new URL(req.url ?? "/", "http://localhost");
+  // vercel.json sends every /api/... address here as /api?__path=/api/...; restore it so
+  // the routes below (and the NFT module, which reads req.url) see the original address.
+  const rewritten = url.searchParams.get("__path");
+  if (rewritten && rewritten.startsWith("/api")) {
+    url.searchParams.delete("__path");
+    url.pathname = rewritten;
+    req.url = url.pathname + url.search;
+  }
   const pathname = url.pathname;
 
   if (req.method === "OPTIONS" && pathname.startsWith("/api/")) {
