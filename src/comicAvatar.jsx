@@ -288,6 +288,8 @@ export function Avatar3D({ src, size = 96, onClick, label = "Open your profile" 
   const frame = React.useRef(0);
 
   function onMove(e) {
+    // Tilt follows the mouse only: on touch screens a finger on the avatar must scroll the page.
+    if (e.pointerType !== "mouse") return;
     const el = cardRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -321,6 +323,7 @@ export function Avatar3D({ src, size = 96, onClick, label = "Open your profile" 
       style={{ "--size": `${size}px` }}
       onPointerMove={onMove}
       onPointerLeave={onLeave}
+      onPointerCancel={onLeave}
       onClick={onClick}
       aria-label={label}
     >
