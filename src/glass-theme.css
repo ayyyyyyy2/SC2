@@ -2379,3 +2379,15 @@ body {
   background: transparent;
   box-shadow: none;
 }
+
+/* For you is exactly one screen tall: the feed already leaves room for the player,
+   so the page itself never scrolls or drifts down. */
+.page.pageFeed {
+  height: 100dvh;
+  min-height: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.forYouPages {
+  overscroll-behavior: contain;
+}
