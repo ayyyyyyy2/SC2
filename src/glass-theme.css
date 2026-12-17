@@ -2309,3 +2309,58 @@ body {
   font-weight: 700;
   color: rgba(255, 210, 220, 0.95);
 }
+
+/* Market on phones: two compact columns instead of one huge card. */
+@media (max-width: 600px) {
+  .marketGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .marketCard {
+    gap: 6px;
+    padding: 6px;
+    border-radius: 14px;
+    min-width: 0;
+  }
+  .marketCard .marketCover {
+    border-radius: 10px;
+  }
+  .marketCard .marketInfoButton {
+    top: 4px;
+    right: 4px;
+    width: 28px;
+    height: 28px;
+  }
+  .marketCard .marketInfoButton svg {
+    width: 15px;
+    height: 15px;
+  }
+  .marketCardBody {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    padding: 0 2px 2px;
+  }
+  .marketCard .marketCardType {
+    font-size: 9px;
+    letter-spacing: 0.6px;
+  }
+  .marketCard .marketCardTitle {
+    font-size: 13px;
+  }
+  .marketCard .marketCardArtist,
+  .marketCard .marketCardMeta {
+    font-size: 11px;
+  }
+  .marketCard .marketCardPrice {
+    font-size: 12px;
+  }
+  .marketCard .marketCardType,
+  .marketCard .marketCardTitle,
+  .marketCard .marketCardArtist,
+  .marketCard .marketCardMeta {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
