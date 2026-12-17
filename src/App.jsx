@@ -22,6 +22,7 @@ import {
   SongDetailsHost,
   SongInfoButton,
   openSongDetails,
+  addToQueue,
   useProfileCollection,
 } from "./market.jsx";
 
@@ -2655,25 +2656,33 @@ function SongArea({ email, onPlaySong }) {
 
 function OwnSongList({ email, onPlaySong }) {
   const { songs, loading, reload } = useSongs(email);
-  const { hasSong, buySong, removeSong } = useSongLibrary(email);
-  const [busySongId, setBusySongId] = React.useState("");
-  const [confirmDeleteId, setConfirmDeleteId] = React.useState("");
-  const [deletingId, setDeletingId] = React.useState("");
+  const [menuSongId, setMenuSongId] = React.useState("");
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
   const [error, setError] = React.useState("");
+  const menuSong = songs.find((x) => x.id === menuSongId) || null;
+
+  function closeMenu() {
+    if (deleting) return;
+    setMenuSongId("");
+    setConfirmDelete(false);
+    setError("");
+  }
 
   async function handleDelete(song) {
     setError("");
-    setDeletingId(song.id);
+    setDeleting(true);
     try {
       await requestDeleteSong({ email, songId: song.id });
-      setConfirmDeleteId("");
+      setMenuSongId("");
+      setConfirmDelete(false);
       await reload();
       window.dispatchEvent(new CustomEvent("refresh-songs"));
       window.dispatchEvent(new CustomEvent("refresh-playlists"));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not delete song.");
     } finally {
-      setDeletingId("");
+      setDeleting(false);
     }
   }
 
@@ -2682,99 +2691,128 @@ function OwnSongList({ email, onPlaySong }) {
 
   return (
     <div className="songMiniList">
-      {error ? <div className="heroAvatarError">{error}</div> : null}
-      {songs.map((s) => {
-        const inLibrary = hasSong(s);
-        const confirming = confirmDeleteId === s.id;
-        return (
-          <div key={s.id} className="songLibraryRow">
-            <div
-              className="songMiniItem songMiniMainButton songPlayRow"
-              {...songPlayRowProps(s, () => onPlaySong(s, { toggle: true }))}
+      {songs.map((s) => (
+        <div
+          key={s.id}
+          className="songMiniItem songMiniMainButton songPlayRow"
+          {...songPlayRowProps(s, () => onPlaySong(s, { toggle: true }))}
+        >
+          <div className="songMiniThumb" aria-hidden="true">
+            {s.artworkFileId ? (
+              <img src={`${API_BASE}/api/artwork/${s.artworkFileId}`} alt="" />
+            ) : (
+              <div className="songMiniThumbPlaceholder" />
+            )}
+          </div>
+          <div className="songMiniTitle">{s.title}</div>
+          <span className="songRowButtons">
+            <AddToQueueButton song={s} />
+            <button
+              type="button"
+              className="songInfoButton"
+              aria-label={`Options: ${s.title}`}
+              title="Options"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmDelete(false);
+                setError("");
+                setMenuSongId(s.id);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              <div className="songMiniThumb" aria-hidden="true">
-                {s.artworkFileId ? (
-                  <img src={`${API_BASE}/api/artwork/${s.artworkFileId}`} alt="" />
-                ) : (
-                  <div className="songMiniThumbPlaceholder" />
-                )}
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="5" cy="12" r="2" fill="currentColor" />
+                <circle cx="12" cy="12" r="2" fill="currentColor" />
+                <circle cx="19" cy="12" r="2" fill="currentColor" />
+              </svg>
+            </button>
+          </span>
+        </div>
+      ))}
+      {menuSong ? (
+        <ModalPortal>
+          <div className="modalBackdrop" onClick={closeMenu}>
+            <div className="modalCard songOptionsWindow" onClick={(e) => e.stopPropagation()}>
+              <div className="songOptionsHeader">
+                <div className="songMiniThumb" aria-hidden="true">
+                  {menuSong.artworkFileId ? (
+                    <img src={`${API_BASE}/api/artwork/${menuSong.artworkFileId}`} alt="" />
+                  ) : (
+                    <div className="songMiniThumbPlaceholder" />
+                  )}
+                </div>
+                <div className="songMiniMeta">
+                  <div className="songMiniTitle">{menuSong.title}</div>
+                  <div className="songMiniOwner">Your song</div>
+                </div>
               </div>
-              <div className="songMiniTitle">{s.title}</div>
-              <span className="songRowButtons">
-                <AddToQueueButton song={s} />
-                <SongInfoButton song={s} />
-              </span>
-            </div>
-            <div className="songLibraryActions">
-              {confirming ? (
+              <div className="songOptionsTitle">Options</div>
+              {confirmDelete ? (
                 <>
+                  <div className="songDeleteWarning">
+                    Delete “{menuSong.title}” for good? This can’t be undone.
+                  </div>
                   <button
                     type="button"
-                    className="secondaryButton dangerButton"
-                    disabled={deletingId === s.id}
-                    onClick={() => void handleDelete(s)}
+                    className="secondaryButton dangerButton songOptionsQueueButton"
+                    disabled={deleting}
+                    onClick={() => void handleDelete(menuSong)}
                   >
-                    {deletingId === s.id ? "Deleting…" : "Confirm delete"}
+                    {deleting ? "Deleting…" : "Yes, delete song"}
                   </button>
                   <button
                     type="button"
-                    className="secondaryButton"
-                    disabled={deletingId === s.id}
-                    onClick={() => setConfirmDeleteId("")}
+                    className="secondaryButton songOptionsQueueButton"
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(false)}
                   >
-                    Cancel
+                    Keep it
                   </button>
                 </>
               ) : (
                 <>
                   <button
                     type="button"
-                    className={`secondaryButton libraryAddButton ${
-                      inLibrary ? "libraryAddButtonInLibrary" : ""
-                    }`}
-                    disabled={busySongId === s.id}
-                    title={inLibrary ? "Click to remove from your library" : undefined}
+                    className="secondaryButton songOptionsQueueButton"
                     onClick={() => {
-                      setError("");
-                      setBusySongId(s.id);
-                      const action = inLibrary ? removeSong(s) : buySong(s);
-                      void action
-                        .catch((e) => {
-                          setError(
-                            e instanceof Error
-                              ? e.message
-                              : inLibrary
-                                ? "Could not remove song."
-                                : "Could not add song.",
-                          );
-                        })
-                        .finally(() => {
-                          setBusySongId("");
-                        });
+                      const song = menuSong;
+                      closeMenu();
+                      openSongDetails(song);
                     }}
                   >
-                    {busySongId === s.id
-                      ? inLibrary
-                        ? "Removing…"
-                        : "Adding…"
-                      : inLibrary
-                        ? "In library"
-                        : "Add to library"}
+                    ⓘ Song info
                   </button>
                   <button
                     type="button"
-                    className="secondaryButton dangerButtonOutline"
-                    aria-label={`Delete ${s.title}`}
-                    onClick={() => setConfirmDeleteId(s.id)}
+                    className="secondaryButton songOptionsQueueButton"
+                    disabled={!menuSong.audioFileId}
+                    onClick={() => {
+                      addToQueue(menuSong);
+                      closeMenu();
+                    }}
                   >
-                    Delete
+                    ▶ Add to queue
+                  </button>
+                  <button
+                    type="button"
+                    className="secondaryButton dangerButtonOutline songOptionsQueueButton"
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    Delete song
                   </button>
                 </>
               )}
+              {error ? <div className="heroAvatarError">{error}</div> : null}
+              <div className="modalActions">
+                <button type="button" className="secondaryButton" disabled={deleting} onClick={closeMenu}>
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        );
-      })}
+        </ModalPortal>
+      ) : null}
     </div>
   );
 }

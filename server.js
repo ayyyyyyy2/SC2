@@ -17,6 +17,10 @@ const distDir = path.join(__dirname, "dist");
 const publicDir = path.join(__dirname, "public");
 const indexHtmlPath = path.join(distDir, "index.html");
 const defaultDbName = process.env.MONGODB_DB || "sc22";
+// Optional: read song audio and pictures from another database (e.g. a practice copy of
+// the data that shares the real files). Files there are never deleted from this app.
+const mediaDbName = (process.env.MEDIA_DB || "").trim() || defaultDbName;
+const sharedMedia = mediaDbName !== defaultDbName;
 let mongoClient;
 let mongoConnecting;
 let usersCollection;
@@ -219,7 +223,7 @@ async function ensureBuckets() {
   if (!mongoClient) mongoClient = new MongoClient(uri);
   if (!mongoConnecting) mongoConnecting = mongoClient.connect();
   await mongoConnecting;
-  const db = mongoClient.db(defaultDbName);
+  const db = mongoClient.db(mediaDbName);
   audioBucket = new GridFSBucket(db, { bucketName: "audio" });
   artworkBucket = new GridFSBucket(db, { bucketName: "artwork" });
   return { audioBucket, artworkBucket };
@@ -371,11 +375,11 @@ async function deleteSong({ ownerEmail, songId }) {
   await nft.assertSongDeletable(normalizedSongId);
 
   const { audioBucket: aBucket, artworkBucket: wBucket } = await ensureBuckets();
-  if (song.audioFileId) {
+  if (song.audioFileId && !sharedMedia) {
     await aBucket.delete(new ObjectId(String(song.audioFileId))).catch(() => {});
   }
   // Album tracks share the album cover: keep it while another song or release uses it.
-  if (song.artworkFileId && !(await nft.artworkInUse(song.artworkFileId, normalizedSongId))) {
+  if (song.artworkFileId && !sharedMedia && !(await nft.artworkInUse(song.artworkFileId, normalizedSongId))) {
     await wBucket.delete(new ObjectId(String(song.artworkFileId))).catch(() => {});
   }
 
@@ -1558,7 +1562,7 @@ export function handleRequest(req, res) {
                 "Accept-Ranges": "bytes",
                 "X-Content-Type-Options": "nosniff",
               });
-              await pipeGridFsRange(mongoClient.db(defaultDbName).collection("audio.chunks"), files[0], start, end + 1, res);
+              await pipeGridFsRange(mongoClient.db(mediaDbName).collection("audio.chunks"), files[0], start, end + 1, res);
               return;
             }
             res.writeHead(200, {
@@ -1567,7 +1571,7 @@ export function handleRequest(req, res) {
               "Accept-Ranges": "bytes",
               "X-Content-Type-Options": "nosniff",
             });
-            await pipeGridFsRange(mongoClient.db(defaultDbName).collection("audio.chunks"), files[0], 0, length || fileLength, res);
+            await pipeGridFsRange(mongoClient.db(mediaDbName).collection("audio.chunks"), files[0], 0, length || fileLength, res);
           } catch {
             res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Not Found");

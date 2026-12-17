@@ -2246,3 +2246,58 @@ img.cornerLogo {
   font-size: 12px;
   word-break: break-all;
 }
+
+/* No zoom: double-tap doesn't zoom, and text fields are 16px on touch screens so
+   iPhone doesn't zoom in when one is tapped. */
+html,
+body {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+@media (hover: none) and (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* All / Albums / Singles: a white pill that slides under the finger. */
+.swipeSwitch {
+  position: relative;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.swipeSwitch .swipeSwitchPill {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 30px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 8px rgba(20, 10, 40, 0.18);
+  transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.2, 1), width 0.22s ease;
+  pointer-events: none;
+}
+.swipeSwitch.isDragging .swipeSwitchPill {
+  transform-origin: center;
+  transition-duration: 0.14s;
+}
+.swipeSwitch .collectionKind {
+  position: relative;
+  z-index: 1;
+  transition: color 0.18s ease;
+}
+.swipeSwitch .collectionKind.isActive {
+  background: transparent;
+}
+
+.songDeleteWarning {
+  margin: 2px 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 210, 220, 0.95);
+}

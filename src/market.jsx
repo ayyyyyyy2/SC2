@@ -610,6 +610,108 @@ function ResaleBuyModal({ listing, onClose }) {
 // ---------------------------------------------------------------------------
 // My Collection
 
+// Segmented switch you can tap or slide: press anywhere on it and move sideways –
+// the white pill follows your finger (All → Albums → Singles); let go to choose.
+function SwipeSwitch({ options, value, onChange, label }) {
+  const rootRef = React.useRef(null);
+  const btnRefs = React.useRef([]);
+  const drag = React.useRef(null);
+  const [preview, setPreview] = React.useState(null);
+  const [pill, setPill] = React.useState(null);
+  const shown = preview ?? value;
+
+  const measure = React.useCallback(() => {
+    const i = options.findIndex(([v]) => v === shown);
+    const el = btnRefs.current[i];
+    if (el) setPill({ x: el.offsetLeft, w: el.offsetWidth });
+  }, [options, shown]);
+  React.useLayoutEffect(measure, [measure]);
+  React.useEffect(() => {
+    const ro = new ResizeObserver(measure);
+    if (rootRef.current) ro.observe(rootRef.current);
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const valueAt = (clientX) => {
+    let best = options[0][0];
+    let bestDist = Infinity;
+    btnRefs.current.forEach((el, i) => {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const d = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+      if (d < bestDist) {
+        bestDist = d;
+        best = options[i][0];
+      }
+    });
+    return best;
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      className={`collectionKinds swipeSwitch${preview != null ? " isDragging" : ""}`}
+      role="radiogroup"
+      aria-label={label}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        drag.current = { id: e.pointerId, x: e.clientX, moved: false };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d || d.id !== e.pointerId) return;
+        if (!d.moved && Math.abs(e.clientX - d.x) < 8) return;
+        if (!d.moved) {
+          d.moved = true;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        }
+        setPreview(valueAt(e.clientX));
+      }}
+      onPointerUp={(e) => {
+        const d = drag.current;
+        drag.current = null;
+        if (d?.moved) {
+          const v = valueAt(e.clientX);
+          setPreview(null);
+          if (v !== value) onChange(v);
+          // the click that follows a slide must not undo it
+          rootRef.current.dataset.justSlid = "1";
+          window.setTimeout(() => delete rootRef.current?.dataset.justSlid, 0);
+        }
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+        setPreview(null);
+      }}
+    >
+      {pill ? (
+        <span className="swipeSwitchPill" aria-hidden="true" style={{ transform: `translateX(${pill.x}px)`, width: pill.w }} />
+      ) : null}
+      {options.map(([v, text], i) => (
+        <button
+          key={v}
+          ref={(el) => (btnRefs.current[i] = el)}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          className={`collectionKind ${shown === v ? "isActive" : ""}`}
+          onClick={(e) => {
+            if (e.currentTarget.parentElement?.dataset.justSlid) return;
+            onChange(v);
+          }}
+          onKeyDown={(e) => {
+            const idx = options.findIndex(([o]) => o === value);
+            if (e.key === "ArrowRight" && idx < options.length - 1) onChange(options[idx + 1][0]);
+            if (e.key === "ArrowLeft" && idx > 0) onChange(options[idx - 1][0]);
+          }}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function MyCollection({ onPlaySong, viewerEmail }) {
   const holdings = useHoldings();
   const [openId, setOpenId] = React.useState(null);
@@ -683,23 +785,16 @@ export function MyCollection({ onPlaySong, viewerEmail }) {
               </option>
             ))}
           </select>
-          <div className="collectionKinds" role="group" aria-label="Filter by type">
-            {[
+          <SwipeSwitch
+            label="Filter by type"
+            value={kind}
+            onChange={setKind}
+            options={[
               ["all", "All"],
               ["album", "Albums"],
               ["single", "Singles"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`collectionKind ${kind === value ? "isActive" : ""}`}
-                aria-pressed={kind === value}
-                onClick={() => setKind(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+            ]}
+          />
         </div>
       ) : null}
       {owned.length && filtering ? (
