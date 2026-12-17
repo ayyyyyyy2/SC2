@@ -23,6 +23,7 @@ import {
   SongInfoButton,
   openSongDetails,
   addToQueue,
+  SwipeSwitch,
   useProfileCollection,
 } from "./market.jsx";
 
@@ -1870,24 +1871,25 @@ function PersonalAccountLayout({
             {actionError ? <div className="heroAvatarError">{actionError}</div> : null}
 
             <div className="sectionTitleRow profileSectionRow">
-              <div className="profileTabs" role="tablist" aria-label="Profile sections">
-                {[
+              <SwipeSwitch
+                label="Profile sections"
+                role="tab"
+                className="profileTabs"
+                buttonClassName="profileTab"
+                pillClassName="profileTabPill"
+                value={profileTab}
+                onChange={setProfileTab}
+                options={[
                   ["songs", "Songs", loading ? null : songs.length],
                   ["collection", "Collection", collection.loading ? null : collection.items.length],
-                ].map(([value, label, count]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="tab"
-                    aria-selected={profileTab === value}
-                    className={`profileTab ${profileTab === value ? "isActive" : ""}`}
-                    onClick={() => setProfileTab(value)}
-                  >
+                ].map(([value, label, count]) => [
+                  value,
+                  <>
                     {label}
                     {count != null ? <span className="profileTabCount">{count}</span> : null}
-                  </button>
-                ))}
-              </div>
+                  </>,
+                ])}
+              />
               {isOwner && profileTab === "songs" ? (
                 <button
                   className="glassIconButton"

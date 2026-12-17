@@ -612,7 +612,16 @@ function ResaleBuyModal({ listing, onClose }) {
 
 // Segmented switch you can tap or slide: press anywhere on it and move sideways –
 // the white pill follows your finger (All → Albums → Singles); let go to choose.
-function SwipeSwitch({ options, value, onChange, label }) {
+export function SwipeSwitch({
+  options,
+  value,
+  onChange,
+  label,
+  className = "collectionKinds",
+  buttonClassName = "collectionKind",
+  pillClassName = "",
+  role = "radio",
+}) {
   const rootRef = React.useRef(null);
   const btnRefs = React.useRef([]);
   const drag = React.useRef(null);
@@ -623,7 +632,7 @@ function SwipeSwitch({ options, value, onChange, label }) {
   const measure = React.useCallback(() => {
     const i = options.findIndex(([v]) => v === shown);
     const el = btnRefs.current[i];
-    if (el) setPill({ x: el.offsetLeft, w: el.offsetWidth });
+    if (el) setPill({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
   }, [options, shown]);
   React.useLayoutEffect(measure, [measure]);
   React.useEffect(() => {
@@ -650,8 +659,8 @@ function SwipeSwitch({ options, value, onChange, label }) {
   return (
     <div
       ref={rootRef}
-      className={`collectionKinds swipeSwitch${preview != null ? " isDragging" : ""}`}
-      role="radiogroup"
+      className={`${className} swipeSwitch${preview != null ? " isDragging" : ""}`}
+      role={role === "tab" ? "tablist" : "radiogroup"}
       aria-label={label}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -685,16 +694,20 @@ function SwipeSwitch({ options, value, onChange, label }) {
       }}
     >
       {pill ? (
-        <span className="swipeSwitchPill" aria-hidden="true" style={{ transform: `translateX(${pill.x}px)`, width: pill.w }} />
+        <span
+          className={`swipeSwitchPill ${pillClassName}`}
+          aria-hidden="true"
+          style={{ transform: `translateX(${pill.x}px)`, top: pill.y, width: pill.w, height: pill.h }}
+        />
       ) : null}
       {options.map(([v, text], i) => (
         <button
           key={v}
           ref={(el) => (btnRefs.current[i] = el)}
           type="button"
-          role="radio"
-          aria-checked={value === v}
-          className={`collectionKind ${shown === v ? "isActive" : ""}`}
+          role={role}
+          {...(role === "tab" ? { "aria-selected": value === v } : { "aria-checked": value === v })}
+          className={`${buttonClassName} ${shown === v ? "isActive" : ""}`}
           onClick={(e) => {
             if (e.currentTarget.parentElement?.dataset.justSlid) return;
             onChange(v);

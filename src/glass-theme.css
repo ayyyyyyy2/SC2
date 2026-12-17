@@ -2364,3 +2364,18 @@ body {
     text-overflow: ellipsis;
   }
 }
+
+/* Profile Songs / Collection: the gradient pill slides between the tabs. */
+.swipeSwitch .swipeSwitchPill.profileTabPill {
+  background: linear-gradient(135deg, rgba(255, 140, 90, 0.85), rgba(200, 80, 200, 0.85), rgba(120, 90, 255, 0.85));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+}
+.swipeSwitch .profileTab {
+  position: relative;
+  z-index: 1;
+  transition: opacity 0.18s ease;
+}
+.swipeSwitch .profileTab.isActive {
+  background: transparent;
+  box-shadow: none;
+}
