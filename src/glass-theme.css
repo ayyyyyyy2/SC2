@@ -2798,3 +2798,17 @@ input.playerSeek:focus-visible::-webkit-slider-thumb {
 .forYouSide .forYouActionRail > .forYouActionCount:last-child {
   margin-right: 0;
 }
+/* Hidden copy of the author's full name, used to measure whether it fits. */
+.forYouSide > .authorBubble,
+.forYouPageHasEdition .forYouSide > .authorBubble {
+  position: relative;
+  inset: auto; /* the old floating-bubble offsets must not shift it */
+}
+.authorMeasure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}

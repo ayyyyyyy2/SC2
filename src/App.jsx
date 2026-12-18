@@ -1185,6 +1185,44 @@ function ForYouScreen({
   );
 }
 
+// Author bubble in the For you row: shows "@name", or just "@" when the name doesn't
+// fit in the space to the right of the centred like/comment buttons.
+function AuthorBubble({ name, onClick }) {
+  const ref = React.useRef(null);
+  const [compact, setCompact] = React.useState(false);
+  React.useLayoutEffect(() => {
+    const btn = ref.current;
+    const row = btn?.parentElement;
+    if (!btn || !row) return undefined;
+    const measure = () => {
+      const rail = row.querySelector(".forYouActionRail");
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      const space = (row.clientWidth - (rail ? rail.offsetWidth : 0) - 2 * gap) / 2;
+      const text = btn.querySelector(".authorMeasure");
+      const cs = getComputedStyle(btn);
+      const needed =
+        (text ? text.offsetWidth : 0) +
+        parseFloat(cs.paddingLeft) +
+        parseFloat(cs.paddingRight) +
+        parseFloat(cs.borderLeftWidth) +
+        parseFloat(cs.borderRightWidth);
+      setCompact(needed > space + 0.5);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [name]);
+  return (
+    <button type="button" ref={ref} className="authorBubble" onClick={onClick} title={`@${name}`} aria-label={`@${name}`}>
+      {compact ? "@" : `@${name}`}
+      <span className="authorMeasure" aria-hidden="true">
+        @{name}
+      </span>
+    </button>
+  );
+}
+
 function ForYouCard({
   song,
   viewerEmail,
@@ -1399,14 +1437,7 @@ function ForYouCard({
         </button>
         <span className="forYouActionCount">{commentCount}</span>
       </div>
-      <button
-        type="button"
-        className="authorBubble"
-        onClick={() => onOpenProfile(song.ownerEmail)}
-        title={`@${song.ownerName || song.ownerEmail}`}
-      >
-        @{song.ownerName || song.ownerEmail}
-      </button>
+      <AuthorBubble name={song.ownerName || song.ownerEmail} onClick={() => onOpenProfile(song.ownerEmail)} />
       </div>
       {commentsOpen ? (
         <ModalPortal>
