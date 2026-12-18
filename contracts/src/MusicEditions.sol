@@ -23,6 +23,7 @@ contract MusicEditions is ERC1155, ERC2981, AccessControl, ReentrancyGuard {
 
     uint16 public constant MAX_PLATFORM_FEE_BPS = 2000; // 20% hard cap
     uint16 public constant MAX_RESALE_FEE_BPS = 1000; // 10% hard cap
+    uint96 public constant MAX_ROYALTY_BPS = 1000; // 10% hard cap: royalty + resale fee stay below the price
 
     struct Release {
         address artist;
@@ -91,6 +92,7 @@ contract MusicEditions is ERC1155, ERC2981, AccessControl, ReentrancyGuard {
     ) external onlyRole(PUBLISHER_ROLE) returns (uint256 id) {
         require(artist != address(0), "zero artist");
         require(price > 0, "zero price");
+        require(royaltyBps <= MAX_ROYALTY_BPS, "royalty too high");
         id = nextId++;
         releases[id] = Release(artist, price, maxSupply, 0, true, tokenUri);
         _setTokenRoyalty(id, artist, royaltyBps); // e.g. 500 = 5%
@@ -122,11 +124,18 @@ contract MusicEditions is ERC1155, ERC2981, AccessControl, ReentrancyGuard {
     }
 
     /// @notice Pull payment: artists and the treasury withdraw their own balance.
-    function withdraw() external nonReentrant {
+    function withdraw() external {
+        withdrawTo(payable(msg.sender));
+    }
+
+    /// @notice Withdraw your own balance to another address, e.g. when your wallet is a
+    ///         contract that cannot receive ETH.
+    function withdrawTo(address payable to) public nonReentrant {
+        require(to != address(0), "zero address");
         uint256 amt = balancesToWithdraw[msg.sender];
         require(amt > 0, "nothing");
         balancesToWithdraw[msg.sender] = 0;
-        (bool ok,) = msg.sender.call{value: amt}("");
+        (bool ok,) = to.call{value: amt}("");
         require(ok, "transfer failed");
         emit Withdrawn(msg.sender, amt);
     }
@@ -184,7 +193,9 @@ contract MusicEditions is ERC1155, ERC2981, AccessControl, ReentrancyGuard {
             "not seller"
         );
         l.active = false;
-        _update(address(this), l.seller, _single(l.id), _single(1));
+        // A copy always goes back to its seller, even if their wallet was unregistered
+        // meanwhile – otherwise it would be stuck in escrow forever.
+        ERC1155._update(address(this), l.seller, _single(l.id), _single(1));
         emit ListingCancelled(listingId);
     }
 
