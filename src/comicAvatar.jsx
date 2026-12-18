@@ -287,9 +287,27 @@ export function Avatar3D({ src, size = 96, onClick, label = "Open your profile" 
   const cardRef = React.useRef(null);
   const frame = React.useRef(0);
 
+  // Tilt follows the mouse and the finger. While a finger is on the avatar the page
+  // doesn't scroll (touch-action: none); a finger that moved doesn't count as a tap.
+  const touch = React.useRef(null);
+
+  function onDown(e) {
+    if (e.pointerType === "mouse") return;
+    touch.current = { x: e.clientX, y: e.clientY, moved: false };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    onMove(e);
+  }
+
+  function onUp(e) {
+    if (e.pointerType === "mouse") return;
+    const t = touch.current;
+    if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) > 10) t.moved = true;
+    onLeave();
+  }
+
   function onMove(e) {
-    // Tilt follows the mouse only: on touch screens a finger on the avatar must scroll the page.
-    if (e.pointerType !== "mouse") return;
+    const t = touch.current;
+    if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) > 10) t.moved = true;
     const el = cardRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -321,10 +339,20 @@ export function Avatar3D({ src, size = 96, onClick, label = "Open your profile" 
       type="button"
       className="avatar3d"
       style={{ "--size": `${size}px` }}
+      onPointerDown={onDown}
       onPointerMove={onMove}
-      onPointerLeave={onLeave}
+      onPointerUp={onUp}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse") onLeave();
+      }}
       onPointerCancel={onLeave}
-      onClick={onClick}
+      onClick={(e) => {
+        const t = touch.current;
+        touch.current = null;
+        if (t?.moved) return;
+        onClick?.(e);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
       aria-label={label}
     >
       <span className="avatar3dFloat">
