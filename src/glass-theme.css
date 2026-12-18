@@ -3183,3 +3183,24 @@ input.playerSeek.fullPlayerSeek {
   background: linear-gradient(90deg, #ff9a2e, #ff4fc7 55%, #7a5cff);
   transition: width 250ms linear;
 }
+.fullPlayerArtistLink {
+  appearance: none;
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.fullPlayerArtistLink:hover,
+.fullPlayerArtistLink:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  outline: none;
+}

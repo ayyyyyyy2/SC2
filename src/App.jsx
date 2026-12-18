@@ -2566,7 +2566,21 @@ function FullPlayer({ song, audioRef, src, preview, onClose, onSkipNext, onSkipP
 
           <div className="fullPlayerMeta">
             <div className="fullPlayerTitle">{song.title}</div>
-            <div className="fullPlayerArtist">{formatHandle(song.ownerName || String(song.ownerEmail || "").split("@")[0])}</div>
+            {song.ownerEmail ? (
+              <button
+                type="button"
+                className="fullPlayerArtist fullPlayerArtistLink"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent("sc22-open-profile", { detail: { email: song.ownerEmail } }));
+                  close();
+                }}
+                aria-label={`Open profile of ${song.ownerName || song.ownerEmail}`}
+              >
+                {formatHandle(song.ownerName || String(song.ownerEmail).split("@")[0])}
+              </button>
+            ) : (
+              <div className="fullPlayerArtist">{formatHandle(song.ownerName || "")}</div>
+            )}
           </div>
 
           <div className="fullPlayerSeekRow">
