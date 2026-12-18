@@ -2706,67 +2706,75 @@ input.playerSeek:focus-visible::-webkit-slider-thumb {
   color: rgba(255, 255, 255, 0.8);
 }
 
-/* For you: likes, comments and author sit in a column to the right of the cover
-   (not on it). Cover + column are centred together; the title box matches the cover. */
+/* For you: cover, then a row of bubbles (like, comment, author), then the title tile,
+   all centred and the same width. */
 .forYouPage {
   container-type: inline-size;
-  --fy-side: 52px;
-  --fy-gap: 10px;
-  --fy-cover: min(calc(100cqw - var(--fy-side) - var(--fy-gap)), max(160px, calc(var(--feed-h) - 190px)));
-  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
-  column-gap: 0;
+  --fy-cover: min(100cqw, max(160px, calc(var(--feed-h) - 244px)));
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
 }
 .forYouPage > .forYouArtworkButton {
-  grid-area: 2 / 2;
-  width: var(--fy-cover);
-}
-.forYouPage > .forYouOverlay {
-  grid-area: 3 / 2;
+  grid-area: 2 / 1;
   width: var(--fy-cover);
 }
 .forYouSide {
-  grid-area: 2 / 3;
-  align-self: center;
-  width: var(--fy-side);
-  margin-left: var(--fy-gap);
-  display: flex;
-  flex-direction: column;
+  grid-area: 3 / 1;
+  width: var(--fy-cover);
+  margin-top: 10px;
+  /* like + comment in the middle, author pinned to the right edge */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  column-gap: 10px;
+  min-width: 0;
+}
+.forYouPage > .forYouOverlay {
+  grid-area: 4 / 1;
+  justify-self: center;
+  width: var(--fy-cover);
+  margin-top: 10px;
 }
 .forYouSide > .forYouActionRail {
+  grid-column: 2;
   position: static;
   margin: 0;
-  gap: 3px;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
 }
 .forYouSide .forYouActionButton {
-  width: 42px;
-  height: 42px;
+  width: 34px;
+  height: 34px;
 }
 .forYouSide .forYouActionButton + .forYouActionCount {
-  margin-bottom: 8px;
+  margin: 0 6px 0 0;
+  min-width: 10px;
 }
 .forYouSide .forYouActionIcon {
-  font-size: 20px;
+  font-size: 16px;
 }
 .forYouSide .forYouActionSvg {
-  width: 21px;
-  height: 21px;
+  width: 17px;
+  height: 17px;
   fill: none;
   stroke: rgba(255, 255, 255, 0.92);
   stroke-width: 1.9;
   stroke-linejoin: round;
 }
 .forYouSide .forYouActionCount {
-  font-size: 11px;
+  font-size: 12px;
 }
 .forYouSide > .authorBubble,
 .forYouPageHasEdition .forYouSide > .authorBubble {
   position: static;
+  grid-column: 3;
+  justify-self: end;
   margin: 0;
-  max-width: calc(var(--fy-side) + 8px);
-  padding: 6px 7px;
-  font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 11px;
+  font-size: 12px;
   line-height: 1.1;
   white-space: nowrap;
   overflow: hidden;
@@ -2786,4 +2794,7 @@ input.playerSeek:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 14px rgba(255, 79, 199, 0.6);
   pointer-events: none;
   opacity: 0;
+}
+.forYouSide .forYouActionRail > .forYouActionCount:last-child {
+  margin-right: 0;
 }
