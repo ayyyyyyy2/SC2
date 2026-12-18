@@ -20,6 +20,8 @@ import {
   AddToQueueButton,
   QueueToast,
   SongDetailsHost,
+  SongHoldMenuHost,
+  withSongHold,
   SongInfoButton,
   openSongDetails,
   addToQueue,
@@ -29,6 +31,10 @@ import {
 
 // A song row plays the song on click / Enter; its ⋯ button (SongInfoButton) opens the song's info.
 function songPlayRowProps(song, onPlay) {
+  return withSongHold(songTapProps(song, onPlay), { songs: song });
+}
+
+function songTapProps(song, onPlay) {
   return {
     role: "button",
     tabIndex: 0,
@@ -2141,6 +2147,112 @@ function AccountScreen({
   );
 }
 
+function formatPlayerTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// The player's own controls (the browser's built-in audio bar is hidden):
+// play/pause and skip side by side, a seek bar with times, and the queue button.
+function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, onOpenQueue }) {
+  const [playing, setPlaying] = React.useState(false);
+  const [time, setTime] = React.useState(0);
+  const [duration, setDuration] = React.useState(0);
+  const [scrub, setScrub] = React.useState(null);
+
+  React.useEffect(() => {
+    const audio = audioRef?.current;
+    if (!audio) return undefined;
+    const sync = () => {
+      setPlaying(!audio.paused && !audio.ended);
+      setTime(audio.currentTime || 0);
+      setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+    };
+    sync();
+    const events = ["play", "pause", "ended", "timeupdate", "durationchange", "loadedmetadata", "emptied", "seeked"];
+    events.forEach((e) => audio.addEventListener(e, sync));
+    return () => events.forEach((e) => audio.removeEventListener(e, sync));
+  }, [audioRef, src]);
+
+  const audio = audioRef?.current;
+  const shown = scrub ?? time;
+  const pct = duration > 0 ? Math.min(100, (shown / duration) * 100) : 0;
+
+  function togglePlay() {
+    if (!audio) return;
+    if (audio.paused) audio.play().catch(() => {});
+    else audio.pause();
+  }
+
+  function commitSeek(value) {
+    if (audio && Number.isFinite(value)) audio.currentTime = value;
+    setTime(value);
+    setScrub(null);
+  }
+
+  return (
+    <div className="playerTransport">
+      <button
+        type="button"
+        className="playerPlayBtn"
+        onClick={togglePlay}
+        disabled={!src}
+        aria-label={playing ? "Pause" : "Play"}
+        title={playing ? "Pause" : "Play"}
+      >
+        {playing ? (
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" /><rect x="14" y="5" width="4" height="14" rx="1.4" /></svg>
+        ) : (
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6z" /></svg>
+        )}
+      </button>
+      <button
+        type="button"
+        className="nowPlayingSkip"
+        onClick={() => onSkipNext?.()}
+        disabled={queueCount === 0}
+        aria-label={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"}
+        title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.7v10.6c0 .8.9 1.3 1.6.8l7.4-5.3c.6-.4.6-1.2 0-1.6L6.6 5.9C5.9 5.4 5 5.9 5 6.7z" /><rect x="16" y="5.5" width="3" height="13" rx="1.2" /></svg>
+      </button>
+      <span className="playerTime">{formatPlayerTime(shown)}</span>
+      <input
+        type="range"
+        className="playerSeek"
+        min={0}
+        max={duration || 0}
+        step="any"
+        value={Math.min(shown, duration || 0)}
+        disabled={!duration}
+        style={{ "--seek": `${pct}%` }}
+        aria-label="Seek"
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setScrub(v);
+          if (audio) audio.currentTime = v;
+        }}
+        onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
+        onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
+        onBlur={() => setScrub(null)}
+      />
+      <span className="playerTime">{formatPlayerTime(duration)}</span>
+      <button
+        type="button"
+        className="nowPlayingQueueBtn"
+        onClick={onOpenQueue}
+        aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
+        title="Show queue"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="2.4" rx="1.2" /><rect x="4" y="10.8" width="16" height="2.4" rx="1.2" /><rect x="4" y="15.6" width="10" height="2.4" rx="1.2" /></svg>
+        {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
+      </button>
+    </div>
+  );
+}
+
 function NowPlayingDock({
   song,
   onPlaySong,
@@ -2209,47 +2321,25 @@ function NowPlayingDock({
             {queueCount > 1 ? ` (+${queueCount - 1})` : ""}
           </div>
         ) : null}
-        <audio
-          ref={audioRef}
-          className="nowPlayingAudio"
-          controls
-          preload="metadata"
-          src={stream.src || undefined}
-        />
-        {stream.preview ? (
-          <div className="nowPlayingPreview">
-            <span>30-second preview</span>
-            <BuyCopyButton song={song} compact />
-          </div>
-        ) : null}
       </div>
-      <div className="nowPlayingControls">
-        <button
-          type="button"
-          className="nowPlayingQueueBtn"
-          onClick={() => setQueueOpen(true)}
-          aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
-          title="Show queue"
-        >
-          ☰
-          {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
-        </button>
-        <button
-          type="button"
-          className="nowPlayingSkip"
-          onClick={() => onSkipNext?.()}
-          disabled={queueCount === 0}
-          aria-label={
-            nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"
-          }
-          title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
-        >
-          ⏭
-        </button>
-        <button type="button" className="nowPlayingClose" onClick={onClear} aria-label="Close">
-          ×
-        </button>
-      </div>
+      <button type="button" className="nowPlayingClose" onClick={onClear} aria-label="Close player" title="Close">
+        ×
+      </button>
+      <audio ref={audioRef} className="nowPlayingAudio" preload="metadata" src={stream.src || undefined} />
+      <PlayerTransport
+        audioRef={audioRef}
+        src={stream.src}
+        onSkipNext={onSkipNext}
+        nextInQueue={nextInQueue}
+        queueCount={queueCount}
+        onOpenQueue={() => setQueueOpen(true)}
+      />
+      {stream.preview ? (
+        <div className="nowPlayingPreview">
+          <span>30-second preview</span>
+          <BuyCopyButton song={song} compact />
+        </div>
+      ) : null}
       {queueOpen ? (
         <ModalPortal>
           <div className="modalBackdrop" onClick={() => setQueueOpen(false)}>
@@ -3765,6 +3855,7 @@ export default function App() {
         <PurchaseReturnBanner />
         <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
         <QueueToast />
+        <SongHoldMenuHost />
         <ForYouScreen
           session={session}
           nowPlaying={nowPlaying}
@@ -3814,6 +3905,7 @@ export default function App() {
         <PurchaseReturnBanner />
         <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
         <QueueToast />
+        <SongHoldMenuHost />
         <ProfileScreen
           email={profileEmail}
           viewerEmail={session.user.email}
@@ -3847,6 +3939,7 @@ export default function App() {
         <PurchaseReturnBanner />
         <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
         <QueueToast />
+        <SongHoldMenuHost />
         <div className="homeViewport">
           <div className="page pageHome">
             <AppTopBar
@@ -3892,6 +3985,7 @@ export default function App() {
         <PurchaseReturnBanner />
         <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
         <QueueToast />
+        <SongHoldMenuHost />
         <AccountScreen
           viewerEmail={session.user.email}
           user={session.user}
@@ -3924,6 +4018,7 @@ export default function App() {
         <PurchaseReturnBanner />
         <SongDetailsHost viewerEmail={session?.user?.email} onPlaySong={onPlaySong} />
         <QueueToast />
+        <SongHoldMenuHost />
       <HomeScreen
         session={session}
         onLogout={onLogout}

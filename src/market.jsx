@@ -204,6 +204,16 @@ export function MarketPanel({ onPlaySong, viewerEmail }) {
 function marketPlayProps(release, onPlaySong, openDetails) {
   const first = release?.tracks?.find((t) => t.audioFileId) || release?.tracks?.[0];
   const play = () => (first && onPlaySong ? onPlaySong(trackToSong(first, release), { toggle: true }) : openDetails());
+  return withSongHold(marketTapProps(release, play), () => ({
+    title: release?.title,
+    songs: (release?.tracks || []).map((t) => trackToSong(t, release)),
+    onDetails: openDetails,
+    queue: false,
+    album: release?.type === "album",
+  }));
+}
+
+function marketTapProps(release, play) {
   return {
     role: "button",
     tabIndex: 0,
@@ -833,7 +843,15 @@ export function MyCollection({ onPlaySong, viewerEmail }) {
             <button
               type="button"
               className="songMiniItem songMiniMainButton"
-              onClick={() => r.tracks?.[0] && onPlaySong(trackToSong(r.tracks[0], r), { toggle: true })}
+              {...withSongHold(
+                { onClick: () => r.tracks?.[0] && onPlaySong(trackToSong(r.tracks[0], r), { toggle: true }) },
+                () => ({
+                  title: r.title,
+                  songs: (r.tracks || []).map((t) => trackToSong(t, r)),
+                  onDetails: () => setOpenId(r.releaseId),
+                  album: r.type === "album",
+                }),
+              )}
             >
               <div className="songMiniThumb" aria-hidden="true">
                 {r.artworkFileId ? <img src={artworkUrl(r.artworkFileId)} alt="" /> : <div className="songMiniThumbPlaceholder" />}
@@ -1616,6 +1634,182 @@ export function AddToQueueButton({ song }) {
         <path d="M4 6h11M4 12h11M4 18h7M18 15v6M15 18h6" />
       </svg>
     </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Hold a song (touch and hold ~0.5 s, or right-click with a mouse) to get a
+// small menu: Add to queue / Song details. A hold never also plays the song.
+
+const HOLD_MS = 480;
+const HOLD_SLOP = 10;
+
+// songs: one song or several (an album queues every track). onDetails is optional;
+// by default the song's release page opens. queue: false hides "Add to queue" (Market).
+export function openSongMenu({ title, songs, onDetails, queue = true, album = false }) {
+  const list = (Array.isArray(songs) ? songs : [songs]).filter(Boolean);
+  if (!list.length) return;
+  window.dispatchEvent(
+    new CustomEvent("sc22-song-menu", {
+      detail: { title: title || list[0].title, songs: list, onDetails, queue, album },
+    }),
+  );
+}
+
+// Spread onto a clickable song row/card next to its onClick. Wraps onClick so a
+// completed hold does not count as a tap.
+const holdState = new WeakMap();
+
+export function withSongHold(props, menu) {
+  const stateOf = (el) => {
+    let st = holdState.get(el);
+    if (!st) {
+      st = { timer: null, start: null, held: false };
+      holdState.set(el, st);
+    }
+    return st;
+  };
+  const clear = (st) => {
+    clearTimeout(st.timer);
+    st.timer = null;
+  };
+  const fire = (st) => {
+    clear(st);
+    st.held = true;
+    navigator.vibrate?.(12);
+    openSongMenu(typeof menu === "function" ? menu() : menu);
+  };
+  return {
+    ...props,
+    "data-song-hold": "",
+    onPointerDown: (e) => {
+      props.onPointerDown?.(e);
+      const st = stateOf(e.currentTarget);
+      st.held = false;
+      const inner = e.target.closest("button, a, input");
+      if (e.button !== 0 || (inner && inner !== e.currentTarget)) return;
+      st.start = { x: e.clientX, y: e.clientY };
+      clear(st);
+      st.timer = setTimeout(() => fire(st), HOLD_MS);
+    },
+    onPointerMove: (e) => {
+      const st = stateOf(e.currentTarget);
+      if (st.timer && st.start && Math.hypot(e.clientX - st.start.x, e.clientY - st.start.y) > HOLD_SLOP) clear(st);
+    },
+    onPointerUp: (e) => clear(stateOf(e.currentTarget)),
+    onPointerCancel: (e) => clear(stateOf(e.currentTarget)),
+    onPointerLeave: (e) => clear(stateOf(e.currentTarget)),
+    onContextMenu: (e) => {
+      const inner = e.target.closest("button, a, input");
+      if (inner && inner !== e.currentTarget) return;
+      e.preventDefault();
+      const st = stateOf(e.currentTarget);
+      if (st.held) return; // touch hold already opened it
+      fire(st); // right-click, or a touch contextmenu that beat the timer
+    },
+    onClick: (e) => {
+      const st = stateOf(e.currentTarget);
+      if (st.held) {
+        st.held = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      props.onClick?.(e);
+    },
+  };
+}
+
+export function SongHoldMenuHost() {
+  const [menu, setMenu] = React.useState(null);
+  React.useEffect(() => {
+    const onMenu = (e) => setMenu(e.detail || null);
+    window.addEventListener("sc22-song-menu", onMenu);
+    return () => window.removeEventListener("sc22-song-menu", onMenu);
+  }, []);
+  React.useEffect(() => {
+    if (!menu) return undefined;
+    const onKey = (e) => e.key === "Escape" && setMenu(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu]);
+  if (!menu) return null;
+  const playable = menu.songs.filter((s) => s?.audioFileId);
+  const close = () => setMenu(null);
+  return (
+    <ModalPortal>
+      <div className="modalBackdrop songHoldBackdrop" onClick={close}>
+        <div
+          className="modalCard songHoldMenu"
+          role="menu"
+          aria-label={`Options for ${menu.title}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="songHoldTitle">{menu.title}</div>
+          {menu.queue === false ? null : (
+            <button
+              type="button"
+              role="menuitem"
+              className="songHoldItem"
+              disabled={!playable.length}
+              autoFocus
+              onClick={() => {
+                playable.forEach((s) => addToQueue(s));
+                if (playable.length > 1) {
+                  window.dispatchEvent(
+                    new CustomEvent("sc22-toast", {
+                      detail: {
+                        text: `Added ${playable.length} songs to queue`,
+                      },
+                    }),
+                  );
+                }
+                close();
+              }}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M4 6h11M4 12h11M4 18h7M18 15v6M15 18h6" />
+              </svg>
+              {playable.length > 1 ? `Add ${playable.length} songs to queue` : "Add to queue"}
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="songHoldItem"
+            autoFocus={menu.queue === false}
+            onClick={() => {
+              close();
+              if (menu.onDetails) menu.onDetails();
+              else openSongDetails(menu.songs[0]);
+            }}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v6M12 7.5v.5" />
+            </svg>
+            {menu.album ? "Album details" : "Song details"}
+          </button>
+          <button type="button" className="songHoldCancel" onClick={close}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </ModalPortal>
   );
 }
 

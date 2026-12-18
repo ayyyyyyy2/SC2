@@ -2391,3 +2391,317 @@ body {
 .forYouPages {
   overscroll-behavior: contain;
 }
+
+/* --- Player bar: own controls in the app's glass style ------------------------
+   Row 1: cover, title, close (top right). Row 2: play + skip, seek bar, queue.
+   Row 3: preview / buy chip. Same layout on every screen size. */
+.globalNowPlayingShell .nowPlayingDock {
+  position: relative;
+  grid-template-columns: 52px minmax(0, 1fr) 30px;
+  grid-template-areas:
+    "art meta close"
+    "transport transport transport"
+    "prev prev prev";
+  column-gap: 12px;
+  row-gap: 10px;
+  align-items: center;
+  padding: 12px;
+  border-radius: 24px;
+}
+.globalNowPlayingShell .nowPlayingArtworkButton {
+  grid-area: art;
+  width: 52px;
+  height: 52px;
+}
+.globalNowPlayingShell .nowPlayingArtworkButton img,
+.globalNowPlayingShell .nowPlayingArtworkButton > * {
+  width: 52px;
+  height: 52px;
+}
+.globalNowPlayingShell .nowPlayingMeta {
+  grid-area: meta;
+  display: block;
+  min-width: 0;
+}
+.globalNowPlayingShell .nowPlayingTitle {
+  margin-bottom: 0;
+  font-size: 17px;
+}
+.globalNowPlayingShell .nowPlayingNext {
+  margin: 3px 0 0;
+}
+.nowPlayingAudio {
+  display: none !important;
+}
+.globalNowPlayingShell .nowPlayingClose {
+  grid-area: close;
+  align-self: start;
+  justify-self: end;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  font-size: 18px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.9);
+  background: var(--glass-fill-strong);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-soft);
+}
+.globalNowPlayingShell .nowPlayingClose:hover {
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.1));
+}
+.globalNowPlayingShell .nowPlayingPreview {
+  grid-area: prev;
+  margin-top: 0;
+}
+
+.playerTransport {
+  grid-area: transport;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px;
+  border-radius: 999px;
+  background: var(--glass-fill-soft);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.playerPlayBtn,
+.playerTransport .nowPlayingSkip,
+.playerTransport .nowPlayingQueueBtn {
+  appearance: none;
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  color: #fff;
+  transition: transform 160ms ease, filter 160ms ease, opacity 160ms ease;
+}
+.playerPlayBtn svg,
+.playerTransport .nowPlayingSkip svg,
+.playerTransport .nowPlayingQueueBtn svg {
+  fill: currentColor;
+}
+.playerPlayBtn {
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.02) 55%),
+    linear-gradient(120deg, rgba(255, 154, 46, 0.85), rgba(255, 79, 199, 0.85) 55%, rgba(122, 92, 255, 0.9));
+  box-shadow: 0 10px 26px rgba(255, 79, 199, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.playerPlayBtn svg {
+  width: 20px;
+  height: 20px;
+}
+.playerTransport .nowPlayingSkip,
+.playerTransport .nowPlayingQueueBtn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--glass-edge);
+  background: var(--glass-fill-strong);
+  box-shadow: var(--glass-shadow-soft);
+}
+.playerTransport .nowPlayingSkip svg,
+.playerTransport .nowPlayingQueueBtn svg {
+  width: 17px;
+  height: 17px;
+}
+.playerTransport .nowPlayingQueueBtn {
+  margin-left: 2px;
+}
+.playerTransport .nowPlayingSkip:disabled,
+.playerPlayBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  filter: none;
+}
+.playerPlayBtn:not(:disabled):hover,
+.playerTransport .nowPlayingSkip:not(:disabled):hover,
+.playerTransport .nowPlayingQueueBtn:hover {
+  transform: translateY(-1px);
+  filter: saturate(115%);
+}
+.playerPlayBtn:not(:disabled):active,
+.playerTransport .nowPlayingSkip:not(:disabled):active,
+.playerTransport .nowPlayingQueueBtn:active {
+  transform: scale(0.94);
+}
+.playerTransport .nowPlayingQueueCount {
+  top: -4px;
+  right: -4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 900;
+}
+
+.playerTime {
+  flex: none;
+  min-width: 30px;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.78);
+  text-align: center;
+}
+
+/* Seek bar: frosted track, brand-gradient fill, white knob. */
+input.playerSeek {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  touch-action: none;
+}
+input.playerSeek:focus {
+  background: transparent;
+  box-shadow: none;
+}
+input.playerSeek:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+input.playerSeek::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, #ff9a2e, #ff4fc7 55%, #7a5cff) 0 0 / var(--seek, 0%) 100% no-repeat,
+    rgba(255, 255, 255, 0.2);
+}
+input.playerSeek::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+}
+input.playerSeek::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff9a2e, #ff4fc7 55%, #7a5cff);
+}
+input.playerSeek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 999px;
+  background: #fff;
+  border: none;
+  box-shadow: 0 2px 8px rgba(30, 10, 60, 0.45);
+}
+input.playerSeek::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #fff;
+  border: none;
+  box-shadow: 0 2px 8px rgba(30, 10, 60, 0.45);
+}
+input.playerSeek:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(255, 79, 199, 0.35);
+}
+
+/* --- Hold a song: options menu --------------------------------------------- */
+[data-song-hold] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.songHoldBackdrop {
+  align-items: flex-end;
+}
+.modalCard.songHoldMenu {
+  width: min(360px, calc(100vw - 24px));
+  margin: 0 auto calc(env(safe-area-inset-bottom, 0px) + 16px);
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+  border-radius: 26px;
+  animation: songHoldIn 180ms ease-out;
+}
+@media (min-width: 601px) {
+  .songHoldBackdrop {
+    align-items: center;
+  }
+  .modalCard.songHoldMenu {
+    margin: auto;
+  }
+}
+@keyframes songHoldIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+}
+.songHoldTitle {
+  padding: 2px 6px 4px;
+  font-size: 15px;
+  font-weight: 950;
+  color: rgba(255, 255, 255, 0.95);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+.songHoldItem,
+.songHoldCancel {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 16px;
+  border-radius: 16px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 900;
+  color: #fff;
+  cursor: pointer;
+  background: var(--glass-fill-strong);
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: background 140ms ease, transform 140ms ease;
+}
+.songHoldItem svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.songHoldItem:not(:disabled):hover,
+.songHoldItem:focus-visible {
+  background:
+    linear-gradient(140deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.08)),
+    linear-gradient(120deg, rgba(255, 79, 199, 0.35), rgba(122, 92, 255, 0.35));
+  outline: none;
+}
+.songHoldItem:active,
+.songHoldCancel:active {
+  transform: scale(0.98);
+}
+.songHoldItem:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.songHoldCancel {
+  justify-content: center;
+  margin-top: 4px;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.8);
+}
