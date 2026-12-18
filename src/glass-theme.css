@@ -2393,7 +2393,7 @@ body {
 }
 
 /* --- Player bar: own controls in the app's glass style ------------------------
-   Row 1: cover, title, close (top right). Row 2: play + skip, seek bar, queue.
+   Row 1: cover, title, close (top right). Row 2: queue, seek bar, play + skip.
    Row 3: preview / buy chip. Same layout on every screen size. */
 .globalNowPlayingShell .nowPlayingDock {
   position: relative;
@@ -2514,7 +2514,7 @@ body {
   height: 17px;
 }
 .playerTransport .nowPlayingQueueBtn {
-  margin-left: 2px;
+  margin-right: 2px;
 }
 .playerTransport .nowPlayingSkip:disabled,
 .playerPlayBtn:disabled {

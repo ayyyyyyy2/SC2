@@ -2327,7 +2327,7 @@ function formatPlayerTime(sec) {
 }
 
 // The player's own controls (the browser's built-in audio bar is hidden):
-// play/pause and skip side by side, a seek bar with times, and the queue button.
+// queue button on the left, a seek bar with times, then play/pause and skip on the right.
 function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, onOpenQueue }) {
   const [playing, setPlaying] = React.useState(false);
   const [time, setTime] = React.useState(0);
@@ -2368,27 +2368,13 @@ function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, o
     <div className="playerTransport">
       <button
         type="button"
-        className="playerPlayBtn"
-        onClick={togglePlay}
-        disabled={!src}
-        aria-label={playing ? "Pause" : "Play"}
-        title={playing ? "Pause" : "Play"}
+        className="nowPlayingQueueBtn"
+        onClick={onOpenQueue}
+        aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
+        title="Show queue"
       >
-        {playing ? (
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" /><rect x="14" y="5" width="4" height="14" rx="1.4" /></svg>
-        ) : (
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6z" /></svg>
-        )}
-      </button>
-      <button
-        type="button"
-        className="nowPlayingSkip"
-        onClick={() => onSkipNext?.()}
-        disabled={queueCount === 0}
-        aria-label={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"}
-        title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.7v10.6c0 .8.9 1.3 1.6.8l7.4-5.3c.6-.4.6-1.2 0-1.6L6.6 5.9C5.9 5.4 5 5.9 5 6.7z" /><rect x="16" y="5.5" width="3" height="13" rx="1.2" /></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="2.4" rx="1.2" /><rect x="4" y="10.8" width="16" height="2.4" rx="1.2" /><rect x="4" y="15.6" width="10" height="2.4" rx="1.2" /></svg>
+        {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
       </button>
       <span className="playerTime">{formatPlayerTime(shown)}</span>
       <input
@@ -2413,13 +2399,27 @@ function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, o
       <span className="playerTime">{formatPlayerTime(duration)}</span>
       <button
         type="button"
-        className="nowPlayingQueueBtn"
-        onClick={onOpenQueue}
-        aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
-        title="Show queue"
+        className="playerPlayBtn"
+        onClick={togglePlay}
+        disabled={!src}
+        aria-label={playing ? "Pause" : "Play"}
+        title={playing ? "Pause" : "Play"}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="2.4" rx="1.2" /><rect x="4" y="10.8" width="16" height="2.4" rx="1.2" /><rect x="4" y="15.6" width="10" height="2.4" rx="1.2" /></svg>
-        {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
+        {playing ? (
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" /><rect x="14" y="5" width="4" height="14" rx="1.4" /></svg>
+        ) : (
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6z" /></svg>
+        )}
+      </button>
+      <button
+        type="button"
+        className="nowPlayingSkip"
+        onClick={() => onSkipNext?.()}
+        disabled={queueCount === 0}
+        aria-label={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"}
+        title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.7v10.6c0 .8.9 1.3 1.6.8l7.4-5.3c.6-.4.6-1.2 0-1.6L6.6 5.9C5.9 5.4 5 5.9 5 6.7z" /><rect x="16" y="5.5" width="3" height="13" rx="1.2" /></svg>
       </button>
     </div>
   );
