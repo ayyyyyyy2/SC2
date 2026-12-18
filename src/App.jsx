@@ -2326,9 +2326,8 @@ function formatPlayerTime(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-// The player's own controls (the browser's built-in audio bar is hidden):
-// queue button on the left, a seek bar with times, then play/pause and skip on the right.
-function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, onOpenQueue }) {
+// Live state of the shared <audio> element: play/pause, time, length, and seeking.
+function usePlayerState(audioRef, src) {
   const [playing, setPlaying] = React.useState(false);
   const [time, setTime] = React.useState(0);
   const [duration, setDuration] = React.useState(0);
@@ -2348,80 +2347,255 @@ function PlayerTransport({ audioRef, src, onSkipNext, nextInQueue, queueCount, o
     return () => events.forEach((e) => audio.removeEventListener(e, sync));
   }, [audioRef, src]);
 
-  const audio = audioRef?.current;
   const shown = scrub ?? time;
-  const pct = duration > 0 ? Math.min(100, (shown / duration) * 100) : 0;
+  return {
+    playing,
+    shown,
+    duration,
+    pct: duration > 0 ? Math.min(100, (shown / duration) * 100) : 0,
+    canPlay: Boolean(src),
+    togglePlay() {
+      const audio = audioRef?.current;
+      if (!audio) return;
+      if (audio.paused) audio.play().catch(() => {});
+      else audio.pause();
+    },
+    scrubTo(v) {
+      setScrub(v);
+      if (audioRef?.current) audioRef.current.currentTime = v;
+    },
+    commitSeek(v) {
+      if (audioRef?.current && Number.isFinite(v)) audioRef.current.currentTime = v;
+      setTime(v);
+      setScrub(null);
+    },
+    cancelScrub() {
+      setScrub(null);
+    },
+  };
+}
 
-  function togglePlay() {
-    if (!audio) return;
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
-  }
-
-  function commitSeek(value) {
-    if (audio && Number.isFinite(value)) audio.currentTime = value;
-    setTime(value);
-    setScrub(null);
-  }
-
+function PlayerSeek({ player, className = "" }) {
   return (
-    <div className="playerTransport">
-      <button
-        type="button"
-        className="nowPlayingQueueBtn"
-        onClick={onOpenQueue}
-        aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
-        title="Show queue"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="2.4" rx="1.2" /><rect x="4" y="10.8" width="16" height="2.4" rx="1.2" /><rect x="4" y="15.6" width="10" height="2.4" rx="1.2" /></svg>
-        {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
-      </button>
-      <span className="playerTime">{formatPlayerTime(shown)}</span>
-      <input
-        type="range"
-        className="playerSeek"
-        min={0}
-        max={duration || 0}
-        step="any"
-        value={Math.min(shown, duration || 0)}
-        disabled={!duration}
-        style={{ "--seek": `${pct}%` }}
-        aria-label="Seek"
-        onChange={(e) => {
-          const v = Number(e.target.value);
-          setScrub(v);
-          if (audio) audio.currentTime = v;
+    <input
+      type="range"
+      className={`playerSeek ${className}`}
+      min={0}
+      max={player.duration || 0}
+      step="any"
+      value={Math.min(player.shown, player.duration || 0)}
+      disabled={!player.duration}
+      style={{ "--seek": `${player.pct}%` }}
+      aria-label="Seek"
+      onChange={(e) => player.scrubTo(Number(e.target.value))}
+      onPointerUp={(e) => player.commitSeek(Number(e.currentTarget.value))}
+      onKeyUp={(e) => player.commitSeek(Number(e.currentTarget.value))}
+      onBlur={player.cancelScrub}
+    />
+  );
+}
+
+const PlayerIcon = {
+  play: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6z" /></svg>
+  ),
+  pause: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" /><rect x="14" y="5" width="4" height="14" rx="1.4" /></svg>
+  ),
+  next: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.7v10.6c0 .8.9 1.3 1.6.8l7.4-5.3c.6-.4.6-1.2 0-1.6L6.6 5.9C5.9 5.4 5 5.9 5 6.7z" /><rect x="16" y="5.5" width="3" height="13" rx="1.2" /></svg>
+  ),
+  prev: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.7v10.6c0 .8-.9 1.3-1.6.8L10 12.8c-.6-.4-.6-1.2 0-1.6l7.4-5.3c.7-.5 1.6 0 1.6.8z" /><rect x="5" y="5.5" width="3" height="13" rx="1.2" /></svg>
+  ),
+  queue: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="2.4" rx="1.2" /><rect x="4" y="10.8" width="16" height="2.4" rx="1.2" /><rect x="4" y="15.6" width="10" height="2.4" rx="1.2" /></svg>
+  ),
+  dots: (
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+  ),
+  down: (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="playerIconStroke"><path d="M6 9.5l6 6 6-6" /></svg>
+  ),
+};
+
+function QueueButton({ queueCount, onOpenQueue, className = "nowPlayingQueueBtn" }) {
+  return (
+    <button
+      type="button"
+      className={className}
+      onClick={onOpenQueue}
+      aria-label={`Show queue (${queueCount} song${queueCount === 1 ? "" : "s"})`}
+      title="Show queue"
+    >
+      {PlayerIcon.queue}
+      {queueCount > 0 ? <span className="nowPlayingQueueCount">{queueCount}</span> : null}
+    </button>
+  );
+}
+
+// Play/pause in the small player bar.
+function MiniPlayButton({ audioRef, src }) {
+  const player = usePlayerState(audioRef, src);
+  return (
+    <button
+      type="button"
+      className="playerPlayBtn nowPlayingMiniPlay"
+      onClick={player.togglePlay}
+      disabled={!player.canPlay}
+      aria-label={player.playing ? "Pause" : "Play"}
+      title={player.playing ? "Pause" : "Play"}
+    >
+      {player.playing ? PlayerIcon.pause : PlayerIcon.play}
+    </button>
+  );
+}
+
+// Full-screen player: rolls up from the bottom when you tap the song in the player bar.
+// Big cover, seek bar, previous / play / next, queue, ⋯ for song details, and a
+// chevron (or a swipe down) to roll it back down.
+function FullPlayer({ song, audioRef, src, preview, onClose, onSkipNext, onSkipPrev, nextInQueue, queueCount, onOpenQueue }) {
+  const player = usePlayerState(audioRef, src);
+  const [closing, setClosing] = React.useState(false);
+  const [drag, setDrag] = React.useState(0);
+  const dragRef = React.useRef(null);
+
+  const close = React.useCallback(() => setClosing(true), []);
+  React.useEffect(() => {
+    if (!closing) return undefined;
+    const t = setTimeout(onClose, 450); // in case the transition end never fires
+    return () => clearTimeout(t);
+  }, [closing, onClose]);
+
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && !document.querySelector(".modalBackdrop")) close();
+    };
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [close]);
+
+  // Swipe down anywhere outside the controls to roll the player down.
+  function onPointerDown(e) {
+    if (e.target.closest("button, input, a")) return;
+    dragRef.current = { y: e.clientY, t: performance.now() };
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // pointer already gone; the drag still works without capture
+    }
+  }
+  function onPointerMove(e) {
+    if (!dragRef.current) return;
+    setDrag(Math.max(0, e.clientY - dragRef.current.y));
+  }
+  function onPointerUp(e) {
+    if (!dragRef.current) return;
+    const dy = Math.max(0, e.clientY - dragRef.current.y);
+    const speed = dy / Math.max(1, performance.now() - dragRef.current.t);
+    dragRef.current = null;
+    if (dy > 140 || (dy > 40 && speed > 0.6)) close();
+    else setDrag(0);
+  }
+
+  const artwork = song.artworkFileId ? `${API_BASE}/api/artwork/${song.artworkFileId}` : "";
+  return (
+    <ModalPortal>
+      <div
+        className={`fullPlayer ${closing ? "fullPlayerClosing" : ""} ${drag && !closing ? "fullPlayerDragging" : ""}`}
+        style={drag ? { transform: `translateY(${drag}px)` } : undefined}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Now playing: ${song.title}`}
+        onTransitionEnd={(e) => {
+          if (closing && e.target === e.currentTarget && e.propertyName === "transform") onClose();
         }}
-        onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
-        onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
-        onBlur={() => setScrub(null)}
-      />
-      <span className="playerTime">{formatPlayerTime(duration)}</span>
-      <button
-        type="button"
-        className="playerPlayBtn"
-        onClick={togglePlay}
-        disabled={!src}
-        aria-label={playing ? "Pause" : "Play"}
-        title={playing ? "Pause" : "Play"}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
       >
-        {playing ? (
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" /><rect x="14" y="5" width="4" height="14" rx="1.4" /></svg>
-        ) : (
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6z" /></svg>
-        )}
-      </button>
-      <button
-        type="button"
-        className="nowPlayingSkip"
-        onClick={() => onSkipNext?.()}
-        disabled={queueCount === 0}
-        aria-label={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"}
-        title={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Queue is empty"}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.7v10.6c0 .8.9 1.3 1.6.8l7.4-5.3c.6-.4.6-1.2 0-1.6L6.6 5.9C5.9 5.4 5 5.9 5 6.7z" /><rect x="16" y="5.5" width="3" height="13" rx="1.2" /></svg>
-      </button>
-    </div>
+        {artwork ? <div className="fullPlayerBackdrop" style={{ backgroundImage: `url(${artwork})` }} aria-hidden="true" /> : null}
+        <div className="fullPlayerInner">
+          <div className="fullPlayerTop">
+            <button type="button" className="fullPlayerIconBtn" onClick={close} aria-label="Roll down player" title="Roll down">
+              {PlayerIcon.down}
+            </button>
+            <div className="fullPlayerLabel">Now playing</div>
+            <button
+              type="button"
+              className="fullPlayerIconBtn"
+              onClick={() => openSongDetails(song)}
+              aria-label={`Song details: ${song.title}`}
+              title="Song details"
+            >
+              {PlayerIcon.dots}
+            </button>
+          </div>
+
+          <div className="fullPlayerCoverWrap">
+            {artwork ? (
+              <img className={`fullPlayerCover ${player.playing ? "" : "fullPlayerCoverPaused"}`} src={artwork} alt="" draggable="false" />
+            ) : (
+              <div className="fullPlayerCover fullPlayerCoverEmpty">♪</div>
+            )}
+          </div>
+
+          <div className="fullPlayerMeta">
+            <div className="fullPlayerTitle">{song.title}</div>
+            <div className="fullPlayerArtist">{formatHandle(song.ownerName || String(song.ownerEmail || "").split("@")[0])}</div>
+          </div>
+
+          <div className="fullPlayerSeekRow">
+            <PlayerSeek player={player} className="fullPlayerSeek" />
+            <div className="fullPlayerTimes">
+              <span>{formatPlayerTime(player.shown)}</span>
+              <span>{formatPlayerTime(player.duration)}</span>
+            </div>
+          </div>
+
+          <div className="fullPlayerControls">
+            <QueueButton queueCount={queueCount} onOpenQueue={onOpenQueue} className="fullPlayerSideBtn" />
+            <button type="button" className="fullPlayerSkipBtn" onClick={() => onSkipPrev?.()} aria-label="Previous song (or back to the start)" title="Previous">
+              {PlayerIcon.prev}
+            </button>
+            <button
+              type="button"
+              className="fullPlayerPlayBtn"
+              onClick={player.togglePlay}
+              disabled={!player.canPlay}
+              aria-label={player.playing ? "Pause" : "Play"}
+            >
+              {player.playing ? PlayerIcon.pause : PlayerIcon.play}
+            </button>
+            <button
+              type="button"
+              className="fullPlayerSkipBtn"
+              onClick={() => onSkipNext?.()}
+              disabled={queueCount === 0}
+              aria-label={nextInQueue ? `Skip to next: ${nextInQueue.title}` : "Skip to next (queue empty)"}
+              title={nextInQueue ? `Next: ${nextInQueue.title}` : "Queue is empty"}
+            >
+              {PlayerIcon.next}
+            </button>
+            <span className="fullPlayerSideBtn fullPlayerSpacer" aria-hidden="true" />
+          </div>
+
+          {nextInQueue ? <div className="fullPlayerNext">Next: {nextInQueue.title}</div> : null}
+          {preview ? (
+            <div className="nowPlayingPreview fullPlayerPreview">
+              <span>30-second preview</span>
+              <BuyCopyButton song={song} compact />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </ModalPortal>
   );
 }
 
@@ -2430,6 +2604,7 @@ function NowPlayingDock({
   onPlaySong,
   onClear,
   onSkipNext,
+  onSkipPrev,
   audioRef,
   nextInQueue = null,
   queueCount = 0,
@@ -2439,10 +2614,14 @@ function NowPlayingDock({
   onPlayQueueItem,
 }) {
   const [queueOpen, setQueueOpen] = React.useState(false);
+  const [expanded, setExpanded] = React.useState(false);
   const stream = useStreamSource(song);
 
   React.useEffect(() => {
-    if (!song) setQueueOpen(false);
+    if (!song) {
+      setQueueOpen(false);
+      setExpanded(false);
+    }
   }, [song]);
 
   // The stream URL (signed full track or preview) resolves asynchronously.
@@ -2475,42 +2654,99 @@ function NowPlayingDock({
     };
   }, [hasSong]);
 
+  // Swipe the bar down to close the player (a drag never counts as a tap).
+  const swipeRef = React.useRef(null);
+  function onDockPointerDown(e) {
+    if (e.target.closest(".nowPlayingMiniPlay")) return;
+    swipeRef.current = { y: e.clientY, dy: 0 };
+  }
+  function onDockPointerMove(e) {
+    const sw = swipeRef.current;
+    if (!sw) return;
+    sw.dy = Math.max(0, e.clientY - sw.y);
+    if (dockRef.current) {
+      dockRef.current.style.transition = "none";
+      dockRef.current.style.transform = sw.dy ? `translateY(${sw.dy}px)` : "";
+      dockRef.current.style.opacity = String(Math.max(0.3, 1 - sw.dy / 160));
+    }
+  }
+  function onDockPointerUp() {
+    const sw = swipeRef.current;
+    if (!sw) return;
+    const el = dockRef.current;
+    if (el) el.style.transition = "transform 200ms ease-out, opacity 200ms ease-out";
+    if (sw.dy > 60) {
+      if (el) {
+        el.style.transform = "translateY(140%)";
+        el.style.opacity = "0";
+      }
+      setTimeout(onClear, 200);
+    } else if (el) {
+      el.style.transform = "";
+      el.style.opacity = "";
+    }
+    if (sw.dy <= 8) swipeRef.current = null;
+    else setTimeout(() => (swipeRef.current = null), 0);
+  }
+
   if (!song) return null;
   return (
-    <div className="nowPlayingDock" ref={dockRef}>
-      <button type="button" className="nowPlayingArtworkButton" onClick={() => onPlaySong(song, { toggle: true })}>
+    <div
+      className="nowPlayingDock"
+      ref={dockRef}
+      onPointerDown={onDockPointerDown}
+      onPointerMove={onDockPointerMove}
+      onPointerUp={onDockPointerUp}
+      onPointerCancel={onDockPointerUp}
+      onClickCapture={(e) => {
+        if (swipeRef.current && swipeRef.current.dy > 8) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="nowPlayingArtworkButton"
+        onClick={() => setExpanded(true)}
+        aria-label={`Open full-screen player: ${song.title}`}
+      >
         {song.artworkFileId ? (
           <img className="nowPlayingArtwork" src={`${API_BASE}/api/artwork/${song.artworkFileId}`} alt="" />
         ) : (
           <div className="nowPlayingArtworkPlaceholder" />
         )}
       </button>
-      <div className="nowPlayingMeta">
+      <div
+        className="nowPlayingMeta nowPlayingMetaOpen"
+        role="button"
+        tabIndex={0}
+        aria-label={`Open full-screen player: ${song.title}`}
+        onClick={() => setExpanded(true)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setExpanded(true);
+          }
+        }}
+      >
         <div className="nowPlayingTitle">{song.title}</div>
-        {nextInQueue ? (
-          <div className="nowPlayingNext">
-            Next: {nextInQueue.title}
-            {queueCount > 1 ? ` (+${queueCount - 1})` : ""}
-          </div>
-        ) : null}
       </div>
-      <button type="button" className="nowPlayingClose" onClick={onClear} aria-label="Close player" title="Close">
-        ×
-      </button>
       <audio ref={audioRef} className="nowPlayingAudio" preload="metadata" src={stream.src || undefined} />
-      <PlayerTransport
-        audioRef={audioRef}
-        src={stream.src}
-        onSkipNext={onSkipNext}
-        nextInQueue={nextInQueue}
-        queueCount={queueCount}
-        onOpenQueue={() => setQueueOpen(true)}
-      />
-      {stream.preview ? (
-        <div className="nowPlayingPreview">
-          <span>30-second preview</span>
-          <BuyCopyButton song={song} compact />
-        </div>
+      <MiniPlayButton audioRef={audioRef} src={stream.src} />
+      {expanded ? (
+        <FullPlayer
+          song={song}
+          audioRef={audioRef}
+          src={stream.src}
+          preview={stream.preview}
+          onClose={() => setExpanded(false)}
+          onSkipNext={onSkipNext}
+          onSkipPrev={onSkipPrev}
+          nextInQueue={nextInQueue}
+          queueCount={queueCount}
+          onOpenQueue={() => setQueueOpen(true)}
+        />
       ) : null}
       {queueOpen ? (
         <ModalPortal>
@@ -3909,6 +4145,40 @@ export default function App() {
     return true;
   }, []);
 
+  // Songs played before the current one, for "previous" in the full-screen player.
+  const historyRef = React.useRef([]);
+  const prevPlayingRef = React.useRef(null);
+  const goingBackRef = React.useRef(false);
+  React.useEffect(() => {
+    const prev = prevPlayingRef.current;
+    prevPlayingRef.current = nowPlaying;
+    if (!nowPlaying) {
+      historyRef.current = [];
+      return;
+    }
+    if (goingBackRef.current) {
+      goingBackRef.current = false;
+      return;
+    }
+    if (prev && prev !== nowPlaying) historyRef.current = [...historyRef.current.slice(-49), prev];
+  }, [nowPlaying]);
+
+  // Previous: back to the start if more than 3 s in (or nothing before), else the
+  // song before; the current one goes back to the front of the queue.
+  const playPrevious = React.useCallback(() => {
+    const audio = audioRef.current;
+    const past = historyRef.current;
+    if (!past.length || (audio && audio.currentTime > 3)) {
+      if (audio) audio.currentTime = 0;
+      return;
+    }
+    const prev = past[past.length - 1];
+    historyRef.current = past.slice(0, -1);
+    goingBackRef.current = true;
+    setQueue((q) => (nowPlaying ? [nowPlaying, ...q] : q));
+    setNowPlaying(prev);
+  }, [nowPlaying]);
+
   const moveQueueItem = React.useCallback((index, direction) => {
     setQueue((prev) => {
       const target = index + direction;
@@ -4049,6 +4319,7 @@ export default function App() {
             nextInQueue={queue[0] || null}
             queueCount={queue.length}
             onSkipNext={playNextInQueue}
+            onSkipPrev={playPrevious}
             queue={queue}
             onMoveQueueItem={moveQueueItem}
             onRemoveQueueItem={removeQueueItem}
@@ -4096,6 +4367,7 @@ export default function App() {
             nextInQueue={queue[0] || null}
             queueCount={queue.length}
             onSkipNext={playNextInQueue}
+            onSkipPrev={playPrevious}
             queue={queue}
             onMoveQueueItem={moveQueueItem}
             onRemoveQueueItem={removeQueueItem}
@@ -4142,6 +4414,7 @@ export default function App() {
             nextInQueue={queue[0] || null}
             queueCount={queue.length}
             onSkipNext={playNextInQueue}
+            onSkipPrev={playPrevious}
             queue={queue}
             onMoveQueueItem={moveQueueItem}
             onRemoveQueueItem={removeQueueItem}
@@ -4176,6 +4449,7 @@ export default function App() {
             nextInQueue={queue[0] || null}
             queueCount={queue.length}
             onSkipNext={playNextInQueue}
+            onSkipPrev={playPrevious}
             queue={queue}
             onMoveQueueItem={moveQueueItem}
             onRemoveQueueItem={removeQueueItem}
@@ -4211,6 +4485,7 @@ export default function App() {
           nextInQueue={queue[0] || null}
           queueCount={queue.length}
           onSkipNext={playNextInQueue}
+            onSkipPrev={playPrevious}
           queue={queue}
           onMoveQueueItem={moveQueueItem}
           onRemoveQueueItem={removeQueueItem}
