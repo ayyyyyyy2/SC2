@@ -2434,6 +2434,24 @@ function QueueButton({ queueCount, onOpenQueue, className = "nowPlayingQueueBtn"
   );
 }
 
+// Thin progress line along the bottom of the small player bar.
+function MiniProgress({ audioRef, src }) {
+  const player = usePlayerState(audioRef, src);
+  return (
+    <div
+      className="nowPlayingMiniProgress"
+      role="progressbar"
+      aria-label="Song progress"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(player.duration) || 0}
+      aria-valuenow={Math.round(player.shown) || 0}
+      aria-valuetext={`${formatPlayerTime(player.shown)} of ${formatPlayerTime(player.duration)}`}
+    >
+      <div className="nowPlayingMiniProgressFill" style={{ width: `${player.pct}%` }} />
+    </div>
+  );
+}
+
 // Play/pause in the small player bar.
 function MiniPlayButton({ audioRef, src }) {
   const player = usePlayerState(audioRef, src);
@@ -2656,8 +2674,11 @@ function NowPlayingDock({
 
   // Swipe the bar down to close the player (a drag never counts as a tap).
   const swipeRef = React.useRef(null);
+  // React passes events from the full-screen player and the queue window (portals)
+  // up through the bar too: only touches that start on the bar itself count.
+  const onBar = (e) => Boolean(dockRef.current?.contains(e.target));
   function onDockPointerDown(e) {
-    if (e.target.closest(".nowPlayingMiniPlay")) return;
+    if (!onBar(e) || e.target.closest(".nowPlayingMiniPlay")) return;
     swipeRef.current = { y: e.clientY, dy: 0 };
   }
   function onDockPointerMove(e) {
@@ -2699,7 +2720,7 @@ function NowPlayingDock({
       onPointerUp={onDockPointerUp}
       onPointerCancel={onDockPointerUp}
       onClickCapture={(e) => {
-        if (swipeRef.current && swipeRef.current.dy > 8) {
+        if (onBar(e) && swipeRef.current && swipeRef.current.dy > 8) {
           e.stopPropagation();
           e.preventDefault();
         }
@@ -2731,9 +2752,11 @@ function NowPlayingDock({
         }}
       >
         <div className="nowPlayingTitle">{song.title}</div>
+        {stream.preview ? <div className="nowPlayingMiniPreview">30-second preview</div> : null}
       </div>
       <audio ref={audioRef} className="nowPlayingAudio" preload="metadata" src={stream.src || undefined} />
       <MiniPlayButton audioRef={audioRef} src={stream.src} />
+      <MiniProgress audioRef={audioRef} src={stream.src} />
       {expanded ? (
         <FullPlayer
           song={song}

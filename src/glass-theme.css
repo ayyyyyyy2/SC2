@@ -3150,3 +3150,36 @@ input.playerSeek.fullPlayerSeek {
 .nowPlayingMiniPlay:not(:disabled):active {
   transform: scale(0.92);
 }
+.globalNowPlayingShell .nowPlayingDock {
+  position: relative;
+  overflow: hidden;
+}
+.nowPlayingMiniPreview {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.2px;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.nowPlayingMiniProgress {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 4px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  pointer-events: none;
+}
+.nowPlayingMiniProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff9a2e, #ff4fc7 55%, #7a5cff);
+  transition: width 250ms linear;
+}
