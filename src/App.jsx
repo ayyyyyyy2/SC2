@@ -1034,6 +1034,104 @@ function HomeScreen({
   );
 }
 
+// For you: the side bubbles (like, comment, author) behave like weights on springs.
+// While the feed moves they trail behind it by an amount that grows with the scroll
+// speed; when it stops they swing past and bounce back. So a gentle scroll gives a
+// small wobble and a hard flick a big one. Lower bubbles are looser and follow later.
+function useGravityBubbles(containerRef) {
+  React.useEffect(() => {
+    const box = containerRef.current;
+    if (!box) return undefined;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return undefined;
+
+    const DRAG = 0.009; // px of trail per px/s of scroll speed (before the soft limit)
+    const SOFT = 42; // px: trail approaches this on very hard flicks, never jumps past it
+    const HARD = 60; // px: absolute safety limit
+    const springs = [380, 290, 220]; // stiffness per bubble, top to bottom
+    const state = new WeakMap();
+    let raf = 0;
+    let last = 0;
+    let prevTop = box.scrollTop;
+    let prevV = 0;
+    let speed = 0;
+    let quietSince = 0;
+
+    const groups = () => {
+      const out = [];
+      box.querySelectorAll(".forYouSide").forEach((side) => {
+        const r = side.getBoundingClientRect();
+        if (r.bottom < -200 || r.top > window.innerHeight + 200) return; // off screen
+        const parts = [];
+        side.querySelectorAll(".forYouActionButton").forEach((b) => {
+          const count = b.nextElementSibling?.classList.contains("forYouActionCount") ? b.nextElementSibling : null;
+          parts.push(count ? [b, count] : [b]);
+        });
+        const author = side.querySelector(".authorBubble");
+        if (author) parts.push([author]);
+        parts.forEach((els, i) => out.push({ els, k: springs[Math.min(i, springs.length - 1)] }));
+      });
+      return out;
+    };
+
+    function frame(now) {
+      const dt = Math.min(0.032, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      const top = box.scrollTop;
+      const v = (top - prevTop) / dt;
+      prevTop = top;
+      prevV = v;
+      speed = speed * 0.55 + v * 0.45; // smoothed scroll speed (jittery samples)
+      const trail = SOFT * Math.tanh((speed * DRAG) / SOFT); // grows with speed, soft-capped
+      if (Math.abs(v) > 1) quietSince = now;
+
+      let moving = false;
+      for (const g of groups()) {
+        const key = g.els[0];
+        const st = state.get(key) || { x: 0, u: 0 };
+        const k = g.k;
+        const c = 2 * 0.32 * Math.sqrt(k); // under-damped: a couple of soft bounces
+        const force = -k * (st.x - trail) - c * st.u;
+        st.u += force * dt;
+        st.x += st.u * dt;
+        if (Math.abs(st.x) > HARD) {
+          st.x = Math.sign(st.x) * HARD;
+          st.u = 0;
+        }
+        state.set(key, st);
+        const rest = Math.abs(st.x) < 0.05 && Math.abs(st.u) < 0.5;
+        const y = rest ? 0 : st.x;
+        g.els.forEach((el) => {
+          el.style.translate = y ? `0 ${y.toFixed(2)}px` : "";
+        });
+        if (!rest) moving = true;
+      }
+
+      if (moving || now - quietSince < 160) {
+        raf = requestAnimationFrame(frame);
+      } else {
+        raf = 0;
+        speed = 0;
+        prevV = 0;
+      }
+    }
+
+    function onScroll() {
+      if (raf) return;
+      last = performance.now();
+      prevTop = box.scrollTop;
+      prevV = 0;
+      quietSince = last;
+      raf = requestAnimationFrame(frame);
+    }
+
+    box.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      box.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+    };
+  }, [containerRef]);
+}
+
 function ForYouScreen({
   session,
   nowPlaying,
@@ -1047,6 +1145,8 @@ function ForYouScreen({
   const { songs, loading } = useFeed(viewerEmail);
   const { playlists, addSongToPlaylist } = usePlaylists(viewerEmail);
   const { ownedSongIds } = useHoldings();
+  const pagesRef = React.useRef(null);
+  useGravityBubbles(pagesRef);
 
   return (
     <div className="homeViewport">
@@ -1057,7 +1157,7 @@ function ForYouScreen({
           onOpenSearch={onOpenSearch}
           activeScreen="for-you"
         />
-        <div className="forYouPages">
+        <div className="forYouPages" ref={pagesRef}>
           {loading ? <div className="feedEmpty">Loading songs…</div> : null}
           {!loading && !songs.length ? (
             <div className="feedEmpty">No songs from platform users are available yet.</div>
@@ -1120,10 +1220,43 @@ function ForYouCard({
     setCommentCount(typeof song.commentCount === "number" ? song.commentCount : 0);
   }, [song.id, song.likedByViewer, song.likeCount, song.commentCount]);
 
+  // "Pop" a bubble: restart a short CSS animation (big = with a burst ring).
+  const likeBtnRef = React.useRef(null);
+  const commentBtnRef = React.useRef(null);
+  const commentPopPending = React.useRef(false);
+  function popBubble(el, big) {
+    if (!el?.animate) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const spring = { easing: "cubic-bezier(0.3, 1.6, 0.5, 1)" };
+    el.animate(
+      big
+        ? [{ scale: 1 }, { scale: 1.32, offset: 0.25 }, { scale: 0.9, offset: 0.5 }, { scale: 1.06, offset: 0.75 }, { scale: 1 }]
+        : [{ scale: 1 }, { scale: 1.18, offset: 0.35 }, { scale: 0.94, offset: 0.65 }, { scale: 1 }],
+      { duration: big ? 520 : 380, ...spring },
+    );
+    el.nextElementSibling?.animate([{ scale: 1 }, { scale: 1.35, offset: 0.4 }, { scale: 1 }], { duration: 380, ...spring });
+    if (big) {
+      // Burst ring that grows out of the bubble and fades.
+      const ring = document.createElement("span");
+      ring.className = "bubbleBurstRing";
+      el.appendChild(ring);
+      ring
+        .animate([{ opacity: 0.95, scale: 1 }, { opacity: 0, scale: 1.9 }], { duration: 520, easing: "ease-out" })
+        .finished.finally(() => ring.remove());
+    }
+  }
+  React.useEffect(() => {
+    if (commentsOpen || !commentPopPending.current) return undefined;
+    commentPopPending.current = false;
+    const t = setTimeout(() => popBubble(commentBtnRef.current, true), 120);
+    return () => clearTimeout(t);
+  }, [commentsOpen]);
+
   async function onToggleLike() {
     if (likeBusy) return;
     const prevLiked = liked;
     const prevCount = likeCount;
+    popBubble(likeBtnRef.current, !prevLiked);
     setLikeBusy(true);
     setLiked(!prevLiked);
     setLikeCount(prevCount + (prevLiked ? -1 : 1));
@@ -1188,6 +1321,7 @@ function ForYouCard({
         setComments((prev) => [...prev, comment]);
         setCommentCount((prev) => prev + 1);
         setCommentText("");
+        commentPopPending.current = true; // pops when the comments window closes
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't post comment.");
@@ -1237,16 +1371,11 @@ function ForYouCard({
           </div>
         ) : null}
       </div>
-      <button
-        type="button"
-        className="authorBubble"
-        onClick={() => onOpenProfile(song.ownerEmail)}
-      >
-        @{song.ownerName || song.ownerEmail}
-      </button>
+      <div className="forYouSide">
       <div className="forYouActionRail">
         <button
           type="button"
+          ref={likeBtnRef}
           className={`forYouActionButton ${liked ? "forYouActionButtonActive" : ""}`}
           onClick={onToggleLike}
           disabled={likeBusy}
@@ -1258,14 +1387,26 @@ function ForYouCard({
         <span className="forYouActionCount">{likeCount}</span>
         <button
           type="button"
+          ref={commentBtnRef}
           className={`forYouActionButton ${commentsOpen ? "forYouActionButtonActive" : ""}`}
           onClick={onToggleComments}
           aria-expanded={commentsOpen}
           aria-label="Comments"
         >
-          <span className="forYouActionIcon">💬</span>
+          <svg className="forYouActionSvg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 4c4.7 0 8.5 3.1 8.5 7s-3.8 7-8.5 7c-1 0-2-.1-2.9-.4L5 19.5l1.2-3.6C4.5 14.6 3.5 12.9 3.5 11c0-3.9 3.8-7 8.5-7z" />
+          </svg>
         </button>
         <span className="forYouActionCount">{commentCount}</span>
+      </div>
+      <button
+        type="button"
+        className="authorBubble"
+        onClick={() => onOpenProfile(song.ownerEmail)}
+        title={`@${song.ownerName || song.ownerEmail}`}
+      >
+        @{song.ownerName || song.ownerEmail}
+      </button>
       </div>
       {commentsOpen ? (
         <ModalPortal>

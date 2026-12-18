@@ -2705,3 +2705,85 @@ input.playerSeek:focus-visible::-webkit-slider-thumb {
   border-color: rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.8);
 }
+
+/* For you: likes, comments and author sit in a column to the right of the cover
+   (not on it). Cover + column are centred together; the title box matches the cover. */
+.forYouPage {
+  container-type: inline-size;
+  --fy-side: 52px;
+  --fy-gap: 10px;
+  --fy-cover: min(calc(100cqw - var(--fy-side) - var(--fy-gap)), max(160px, calc(var(--feed-h) - 190px)));
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  column-gap: 0;
+}
+.forYouPage > .forYouArtworkButton {
+  grid-area: 2 / 2;
+  width: var(--fy-cover);
+}
+.forYouPage > .forYouOverlay {
+  grid-area: 3 / 2;
+  width: var(--fy-cover);
+}
+.forYouSide {
+  grid-area: 2 / 3;
+  align-self: center;
+  width: var(--fy-side);
+  margin-left: var(--fy-gap);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.forYouSide > .forYouActionRail {
+  position: static;
+  margin: 0;
+  gap: 3px;
+}
+.forYouSide .forYouActionButton {
+  width: 42px;
+  height: 42px;
+}
+.forYouSide .forYouActionButton + .forYouActionCount {
+  margin-bottom: 8px;
+}
+.forYouSide .forYouActionIcon {
+  font-size: 20px;
+}
+.forYouSide .forYouActionSvg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 1.9;
+  stroke-linejoin: round;
+}
+.forYouSide .forYouActionCount {
+  font-size: 11px;
+}
+.forYouSide > .authorBubble,
+.forYouPageHasEdition .forYouSide > .authorBubble {
+  position: static;
+  margin: 0;
+  max-width: calc(var(--fy-side) + 8px);
+  padding: 6px 7px;
+  font-size: 11px;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* For you: bubbles pop when you like a song or post a comment (animated in JS with
+   the `scale` property, so it combines with the hover lift and the scroll bounce). */
+.forYouSide .forYouActionButton {
+  position: relative;
+}
+.forYouSide .bubbleBurstRing {
+  position: absolute;
+  inset: -2px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 140, 220, 0.9);
+  box-shadow: 0 0 14px rgba(255, 79, 199, 0.6);
+  pointer-events: none;
+  opacity: 0;
+}
