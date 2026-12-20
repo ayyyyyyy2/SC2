@@ -3204,3 +3204,48 @@ input.playerSeek.fullPlayerSeek {
   text-underline-offset: 3px;
   outline: none;
 }
+
+/* --- My collection: cover cards like the Market ------------------------------ */
+.collectionCard {
+  display: flex;
+  flex-direction: column;
+}
+.collectionCard .marketCardBody {
+  flex: 1 1 auto;
+}
+.collectionCopies {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.collectionCardActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+.collectionCardActions .copiesSmallButton {
+  width: 100%;
+  min-width: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+@media (max-width: 600px) {
+  .collectionCardActions {
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .collectionCardActions .copiesSmallButton {
+    font-size: 12px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}

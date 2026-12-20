@@ -837,41 +837,62 @@ export function MyCollection({ onPlaySong, viewerEmail }) {
         </div>
       ) : null}
       {owned.length && !shown.length ? <div className="emptyState">Nothing in your collection matches.</div> : null}
-      <div className="songMiniList collectionList">
+      <div className="marketGrid collectionGrid">
         {shown.map((r) => (
-          <div key={r.releaseId} className="collectionRow">
-            <button
-              type="button"
-              className="songMiniItem songMiniMainButton"
-              {...withSongHold(
-                { onClick: () => r.tracks?.[0] && onPlaySong(trackToSong(r.tracks[0], r), { toggle: true }) },
-                () => ({
-                  title: r.title,
-                  songs: (r.tracks || []).map((t) => trackToSong(t, r)),
-                  onDetails: () => setOpenId(r.releaseId),
-                  album: r.type === "album",
-                }),
-              )}
-            >
-              <div className="songMiniThumb" aria-hidden="true">
-                {r.artworkFileId ? <img src={artworkUrl(r.artworkFileId)} alt="" /> : <div className="songMiniThumbPlaceholder" />}
+          <div
+            key={r.releaseId}
+            className="marketCard collectionCard"
+            role="button"
+            tabIndex={0}
+            aria-label={`Play ${r.title}`}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                if (r.tracks?.[0]) onPlaySong(trackToSong(r.tracks[0], r), { toggle: true });
+              }
+            }}
+            {...withSongHold(
+              { onClick: () => r.tracks?.[0] && onPlaySong(trackToSong(r.tracks[0], r), { toggle: true }) },
+              () => ({
+                title: r.title,
+                songs: (r.tracks || []).map((t) => trackToSong(t, r)),
+                onDetails: () => setOpenId(r.releaseId),
+                album: r.type === "album",
+              }),
+            )}
+          >
+            <div className="marketCardCoverWrap">
+              <Cover fileId={r.artworkFileId} />
+              <MarketInfoButton title={r.title} onOpen={() => setOpenId(r.releaseId)} />
+              {r.amount > 1 ? <span className="collectionCopies">×{r.amount}</span> : null}
+            </div>
+            <div className="marketCardBody">
+              <div className="marketCardType">
+                {r.type === "album" ? `Album · ${r.tracks?.length || 0} tracks` : "Single"}
               </div>
-              <div className="songMiniMeta">
-                <div className="songMiniTitle">{r.title}</div>
-                <div className="songMiniOwner">
-                  @{r.artistName} · {r.type === "album" ? `album, ${r.tracks?.length || 0} tracks` : "single"}
-                  {r.amount > 1 ? ` · ${r.amount} copies` : ""}
-                </div>
-              </div>
-            </button>
-            <div className="collectionActions">
-              <button type="button" className="secondaryButton copiesSmallButton" onClick={() => setOpenId(r.releaseId)}>
-                Details
-              </button>
-              <button type="button" className="secondaryButton copiesSmallButton" onClick={() => setTransferItem(r)}>
+              <div className="marketCardTitle">{r.title}</div>
+              <div className="marketCardArtist">@{r.artistName}</div>
+            </div>
+            <div className="collectionCardActions">
+              <button
+                type="button"
+                className="secondaryButton copiesSmallButton"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTransferItem(r);
+                }}
+              >
                 Transfer
               </button>
-              <button type="button" className="secondaryButton copiesSmallButton" onClick={() => setSellItem(r)}>
+              <button
+                type="button"
+                className="secondaryButton copiesSmallButton"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSellItem(r);
+                }}
+              >
                 Sell
               </button>
             </div>
