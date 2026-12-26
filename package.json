@@ -9,11 +9,11 @@
     "preview": "vite preview",
     "wallet:new": "node scripts/new-wallet.mjs",
     "contract:deploy": "node scripts/deploy-contract.mjs",
-    "wallets:backfill": "node scripts/backfill-wallets.mjs",
     "songs:nft": "node scripts/songs-to-nft.mjs",
     "nft:go-live": "node scripts/ledger-to-chain.mjs"
   },
   "dependencies": {
+    "@privy-io/react-auth": "^3.54.0",
     "busboy": "^1.6.0",
     "dotenv": "^16.4.5",
     "mongodb": "^7.1.1",

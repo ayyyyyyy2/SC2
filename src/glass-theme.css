@@ -420,12 +420,6 @@ a {
   word-break: break-all;
 }
 
-.walletActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .exportKeyBox {
   display: grid;
   gap: 6px;
@@ -436,75 +430,10 @@ a {
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.exportKeyValue {
-  user-select: all;
-}
-
-/* Registration wallet choice + signature linking */
-.walletChoice {
+.walletBox {
   display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.walletChoice legend {
-  margin-bottom: 8px;
-}
-
-.walletChoiceOption {
-  display: grid;
-  grid-template-columns: auto 1fr;
   gap: 10px;
-  align-items: start;
-  padding: 10px 12px;
-  border-radius: 14px;
-  cursor: pointer;
-  text-align: left;
-  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.22));
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.walletChoiceOption.isSelected {
-  border-color: rgba(255, 255, 255, 0.6);
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.walletChoiceOption input[type="radio"] {
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
-  padding: 0;
-  accent-color: #ff5fa2;
-  box-shadow: none;
-}
-
-.walletChoiceOption strong {
-  display: block;
-  font-size: 14px;
-}
-
-.walletChoiceHint {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--muted);
-}
-
-.signMessageBox {
-  margin: 0;
-  white-space: pre-wrap;
-  font-size: 12px;
-}
-
-.signatureInput {
   width: 100%;
-  box-sizing: border-box;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  resize: vertical;
 }
 
 /* ---------- Marketplace / collection ---------- */
@@ -937,12 +866,14 @@ a {
 }
 
 .topWalletAddrRow {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 .topWalletAddrRow code {
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 700;
 }
@@ -975,20 +906,8 @@ a {
   text-decoration: none;
 }
 
-.topWalletFox {
-  font-size: 16px;
-}
-
-.topWalletInstall,
-.topWalletAlt {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.topWalletAlt {
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+.walletFillButton {
+  margin-top: 6px;
 }
 
 .topWalletOk {

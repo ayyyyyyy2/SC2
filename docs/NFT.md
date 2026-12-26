@@ -32,32 +32,16 @@ Next.js/Postgres, warstwa NFT jest dołożona jako osobny moduł.
 - `lib/nft.js` – całe API: `/api/nft/*`, `/api/webhooks/stripe`, gating `/api/audio/:id`.
 - `src/nft.jsx` – UI: zakup, wystawianie, podgląd w odtwarzaczu, panel konta.
 
-## Portfel w aplikacji (każde konto)
+## Portfele: tylko Privy
 
-Każde konto dostaje przy rejestracji własny portfel Ethereum, a konta założone wcześniej przy
-następnym logowaniu (albo od razu: `npm run wallets:backfill`). Klucz prywatny jest zapisany w bazie
-zaszyfrowany AES-256-GCM kluczem `WALLET_ENCRYPTION_KEY` – ustaw go i zrób kopię; jego utrata
-lub zmiana = utrata dostępu do wszystkich portfeli.
+Jedyny rodzaj portfela to [Privy](https://privy.io) (konfiguracja: „Privy wallets” na końcu). Serwer nie tworzy
+i nie przechowuje kluczy – zna tylko adres, potwierdzony podpisem. Portfel powstaje przyciskiem portfela na górze
+albo automatycznie przy pierwszym zakupie, sprzedaży lub dodaniu utworu.
 
-- Kupione kopie (kartą/testowo) trafiają na ten portfel, sprzedaż artysty też.
-- Płatność ETH: „Pay … from my wallet” – serwer podpisuje transakcję z portfela użytkownika.
-- „Export key” (po podaniu hasła) pozwala przenieść portfel do MetaMaska.
-- „Use MetaMask instead” podpina własny portfel; „Use in-app wallet” wraca do wbudowanego.
-
-### Własny portfel (klucz poza aplikacją: papier, Ledger/Trezor, MetaMask)
-
-- Przy rejestracji: „I have my own wallet” – serwer **nie generuje i nie zapisuje** żadnego klucza
-  (`selfCustody: true`), w bazie jest tylko adres.
-- Podpięcie: Account → „Link by signature”. Aplikacja pokazuje wiadomość (ważna 30 min), użytkownik
-  podpisuje ją offline, np. `cast wallet sign --interactive '<wiadomość>'` na komputerze bez internetu
-  (albo `--ledger` / `--trezor`), i wkleja adres + podpis. Jest też „Link with MetaMask”.
-- Kto miał portfel w aplikacji, może przejść na własny i kliknąć „Delete in-app key” (hasło +
-  potwierdzenie). Serwer odmawia, dopóki portfel w aplikacji ma ETH, kopie, niewypłacone przychody
-  albo wydania, które na niego płacą – inaczej przepadłyby na zawsze.
-- Utrata papieru = utrata portfela; aplikacja nie ma jak go odtworzyć.
-
-Uwaga: portfel w aplikacji to portfel powierniczy (serwer ma klucze). Na testnecie OK; przed produkcją rozważ
-Privy/KMS i opinię prawną (MiCA – przechowywanie kryptoaktywów).
+- Zakup za ETH, transfer, wystawienie i wypłatę podpisuje użytkownik w Privy. Wycofanie oferty robi serwer.
+- Stare portfele w aplikacji: nowe nie powstają. Po założeniu Privy ich zawartość (kopie, przychody, ETH) jest
+  przenoszona; „Move to Privy” można powtarzać. Utwory wydane wcześniej na blockchainie zawsze płacą na stary
+  adres, dlatego zaszyfrowane klucze i `WALLET_ENCRYPTION_KEY` trzeba zachować.
 
 ## Podłączenie do blockchaina (Base Sepolia, testnet)
 
@@ -99,8 +83,6 @@ Stripe: `STRIPE_SECRET_KEY` + webhook `checkout.session.completed` na `/api/webh
 
 ## Czego z przewodnika jeszcze nie ma
 
-- Privy / portfele wbudowane – teraz fan podpina własny portfel (MetaMask); w trybie `chain`
-  bez portfela nie kupi kartą, bo nie ma gdzie mintować.
 - HLS z AES-128 i kluczami z KMS – teraz podgląd to ucięty strumień, a pełny plik idzie przez
   krótko ważny podpisany link (prostsze, słabsze przeciw zgrywaniu).
 - IPFS/Pinata dla metadanych i okładek – metadane serwuje `/api/nft/metadata/{id}`.
@@ -115,18 +97,17 @@ Stripe: `STRIPE_SECRET_KEY` + webhook `checkout.session.completed` na `/api/webh
 
 | Krok | Gdzie w aplikacji |
 |---|---|
-| Rejestracja + portfel | automatyczny portfel w aplikacji albo własny (podpis) |
+| Rejestracja + portfel | portfel Privy, zakładany przy pierwszym użyciu |
 | Artist Studio, album | Account → „Release an album”: tytuł, opis, tracklista, cena, liczba kopii, royalty, akceptacja regulaminu i licencji |
 | Marketplace | zakładka **Market** → „New releases” (okładka, artysta, tracklista, cena, ile zostało) |
 | Strona albumu | tracklista z podglądem, oferty odsprzedaży, historia własności |
-| Zakup | karta (Stripe), ETH z portfela w aplikacji lub MetaMask, tryb testowy |
+| Zakup | karta (Stripe), ETH z portfela Privy, tryb testowy |
 | My Collection | Home → „My collection”: Details / Transfer / Sell, „On sale (in escrow)” z wycofaniem |
 | Transfer | tylko do kont SC22 (nazwa, e-mail, adres portfela). Kontrakt blokuje transfer na niezarejestrowane portfele (`registered`, `REGISTRAR_ROLE`) |
 | Odsprzedaż | `list()` blokuje kopię w escrow kontraktu, czas trwania 1–90 dni; `buyListing()` dzieli: sprzedający 92,5%, artysta 5% (royalty), platforma 2,5%; karta → `settleListing()` i zapis należności w `nft_payouts` |
 | Historia | `nft_events` (published, mint, transfer, listed, cancelled, expired, sale) z hashami transakcji |
 
-Opłaty sieci za transfer/wystawienie z portfela w aplikacji pokrywa platforma (doładowanie do
-`NFT_GAS_TOPUP_MAX_ETH`, domyślnie 0.0005 ETH). Wycofanie oferty wykonuje serwer (MINTER może
+Opłaty sieci za transfer/wystawienie płaci użytkownik albo Privy (`PRIVY_SPONSOR_GAS`). Wycofanie oferty wykonuje serwer (MINTER może
 zwrócić kopię z escrow), więc też nie kosztuje użytkownika.
 
 Kontrakt się zmienił – trzeba go wdrożyć ponownie (`npm run contract:deploy`, nadaje też REGISTRAR_ROLE).
@@ -163,8 +144,8 @@ Base mainnet. Real money is involved from step 2 on.
    `node scripts/new-wallet.mjs backend`. Keys appear only in your terminal.
    - *deployer*: deploys the contract and holds admin rights. Afterwards move it to a
      hardware wallet / multisig (Safe) or keep the key offline.
-   - *backend*: the server's wallet. It creates releases, mints copies and pays gas for
-     in-app-wallet users. Keep ~0.01–0.02 ETH on it on Base and top it up.
+   - *backend*: the server's wallet. It creates releases, mints copies and
+     empties old in-app wallets. Keep ~0.01–0.02 ETH on it on Base and top it up.
    - *treasury*: where the platform's 10% / 2.5% fees go – use an address you control
      (e.g. your MetaMask or a Safe). Defaults to the deployer.
    Send ETH on **Base** (not Ethereum mainnet) to deployer (~0.005 ETH) and backend.
@@ -174,22 +155,35 @@ Base mainnet. Real money is involved from step 2 on.
 4. **Server settings** (local `.env` and Vercel → Settings → Environment Variables):
    `NFT_CHAIN=base`, `NFT_RPC_URL`, `NFT_CONTRACT_ADDRESS`, `NFT_BACKEND_PRIVATE_KEY`,
    `WALLET_ENCRYPTION_KEY` (64 hex chars, e.g. `openssl rand -hex 32`; **back it up** –
-   losing it loses every in-app wallet), `APP_BASE_URL=https://<your domain>`,
+   losing it loses whatever is still in old in-app wallets), `APP_BASE_URL=https://<your domain>`,
    `NFT_DEMO_PURCHASES=false`. For card payments in zł also `STRIPE_SECRET_KEY` and
    `STRIPE_WEBHOOK_SECRET` (live keys); without Stripe, copies can only be bought with ETH.
-5. **Move the test-mode copies** – `npm run nft:go-live -- --pln-per-eth <zł per 1 ETH>`
+5. **Move the test-mode copies** – every artist and copy owner must set up their Privy wallet in the app
+   first (the dry run lists who is missing). Then `npm run nft:go-live -- --pln-per-eth <zł per 1 ETH>`
    shows the plan and a gas estimate; add `--apply` to do it. Every release is created on
    chain with the same price/copies/royalty (ETH price = zł price ÷ rate), each copy is
-   minted to its owner's wallet (in-app or MetaMask), open resale offers return to the
+   minted to its owner's Privy wallet, open resale offers return to the
    seller. It can be re-run safely.
-6. **Redeploy on Vercel** and check: buy a copy with MetaMask (the app switches MetaMask
-   to Base and adds the network if needed), transfer it, list it for resale, look the
+6. **Redeploy on Vercel** and check: buy a copy with ETH, transfer it, list it for resale, look the
    token up on basescan.org.
 
-MetaMask: users connect it from the wallet button (top left) and sign a message to link
-it; copies they buy or receive go straight to that address and show up in MetaMask
-(NFTs tab, or *Import NFT* with the contract address and token ID). Users without
-MetaMask keep using their in-app wallet; the app pays their gas.
-
 Before real money: the contract is tested but **not audited**; get a review, move the
-admin role off a plain key, and check the legal side of custodial (in-app) wallets.
+admin role off a plain key, and check the legal side of the wallets.
+
+## Privy wallets
+
+1. Create an app at https://dashboard.privy.io and enable **Email** as a login method.
+2. Under Configuration > App settings > Domains, allow the website (`https://…`) and, for local work, `http://localhost:3003`.
+3. Set `PRIVY_APP_ID` (public) in `.env` and on Vercel, then restart or redeploy. The App Secret is not used.
+4. Optional: Privy can pay users' network fees. In the dashboard turn on **Sponsor gas fees**, pick the chain, allow
+   transactions from the client, then set `PRIVY_SPONSOR_GAS=true`. Without it each user needs a little ETH.
+
+### Fill my wallet
+
+The wallet menu opens Privy's card window (Stripe preferred). In the Privy dashboard, **Funding** page, turn on
+**card onramps**. Stripe sells USDC on Base, not ETH, so the menu then offers "Change USDC to ETH" (a Privy swap). That
+swap costs a network fee: without `PRIVY_SPONSOR_GAS=true` a wallet with no ETH can't do it. On Base Sepolia the window
+runs in the provider's sandbox: nothing is charged or delivered.
+
+Users sign in to Privy with an emailed code, using the same email as their SC22 account. A development and a
+production Privy app give the same person different wallets, so use one app for one database.

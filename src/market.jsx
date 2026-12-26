@@ -7,16 +7,19 @@ import {
   ModalPortal,
   NFT_API_BASE as API_BASE,
   PurchaseModal,
+  FIRST_WALLET_NOTE,
   api,
+  assertCanPay,
   connectWallet,
   editionCountLabel,
   emitNftRefresh,
+  ensureWalletReady,
   formatPln,
   isLoggedIn,
-  sameAddress,
   sessionEmail,
   useHoldings,
   useNftConfig,
+  walletErrorText,
 } from "./nft.jsx";
 
 const RESALE_FEE_PCT = 2.5;
@@ -489,7 +492,7 @@ function HistoryList({ history, explorer }) {
 
 function ResaleBuyModal({ listing, onClose }) {
   const config = useNftConfig();
-  const { wallet, walletType, balanceEth } = useHoldings();
+  const { wallet, balanceEth } = useHoldings();
   const [accepted, setAccepted] = React.useState(false);
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
@@ -502,8 +505,8 @@ function ResaleBuyModal({ listing, onClose }) {
     setBusy(method);
     try {
       if (method === "crypto") {
-        const { client, account, chain: ch } = await connectWallet(config.chainId);
-        if (!sameAddress(account, wallet)) throw new Error("Switch to the wallet linked to your account.");
+        const { client, account, chain: ch } = await connectWallet();
+        await assertCanPay({ client, account }, listing.priceEth);
         const hash = await client.writeContract({
           account,
           chain: ch,
@@ -515,6 +518,7 @@ function ResaleBuyModal({ listing, onClose }) {
         });
         await api("/api/nft/listings/buy", { method: "POST", body: { listingId: listing.listingId, method, txHash: hash } });
       } else {
+        await ensureWalletReady();
         const out = await api("/api/nft/listings/buy", {
           method: "POST",
           body: { listingId: listing.listingId, method, acceptTerms: accepted },
@@ -527,7 +531,7 @@ function ResaleBuyModal({ listing, onClose }) {
       setDone(true);
       emitNftRefresh();
     } catch (e) {
-      setError(e?.shortMessage || e?.message || "Purchase failed.");
+      setError(walletErrorText(e, "Purchase failed."));
     } finally {
       setBusy("");
     }
@@ -559,7 +563,7 @@ function ResaleBuyModal({ listing, onClose }) {
                 </li>
                 <li>The seller loses access; you get full-length streaming</li>
               </ul>
-              {needsWallet ? <div className="error">Link a wallet in Account → Wallet first.</div> : null}
+              {needsWallet ? <div className="purchaseNote">{FIRST_WALLET_NOTE}</div> : null}
               <label className="purchaseConsent">
                 <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
                 <span>
@@ -573,7 +577,7 @@ function ResaleBuyModal({ listing, onClose }) {
                   <button
                     type="button"
                     className="primaryButton"
-                    disabled={!accepted || Boolean(busy) || needsWallet}
+                    disabled={!accepted || Boolean(busy)}
                     onClick={() => void run("card")}
                   >
                     {busy === "card" ? "Opening checkout…" : `Pay ${formatPln(listing.pricePln)} by card`}
@@ -583,21 +587,19 @@ function ResaleBuyModal({ listing, onClose }) {
                   <button
                     type="button"
                     className="secondaryButton"
-                    disabled={!accepted || Boolean(busy) || needsWallet}
-                    onClick={() => void run(walletType === "embedded" ? "wallet" : "crypto")}
+                    disabled={!accepted || Boolean(busy)}
+                    onClick={() => void run("crypto")}
                   >
-                    {busy
-                      ? "Paying…"
-                      : walletType === "embedded"
-                        ? `Pay ${listing.priceEth} ETH from my wallet${balanceEth !== null ? ` (balance ${Number(balanceEth).toFixed(4)})` : ""}`
-                        : `Pay ${listing.priceEth} ETH`}
+                    {busy === "crypto"
+                      ? "Confirm in your wallet…"
+                      : `Pay ${listing.priceEth} ETH${balanceEth !== null ? ` (you have ${Number(balanceEth).toFixed(4)})` : ""}`}
                   </button>
                 ) : null}
                 {config?.demoPurchases && listing.pricePln != null ? (
                   <button
                     type="button"
                     className={config?.cardPayments ? "secondaryButton" : "primaryButton"}
-                    disabled={!accepted || Boolean(busy) || needsWallet}
+                    disabled={!accepted || Boolean(busy)}
                     onClick={() => void run("demo")}
                   >
                     {busy === "demo" ? "Buying…" : "Buy (test mode, free)"}
@@ -943,7 +945,6 @@ export function MyCollection({ onPlaySong, viewerEmail }) {
 
 function TransferModal({ item, onClose }) {
   const config = useNftConfig();
-  const { wallet, walletType } = useHoldings();
   const [to, setTo] = React.useState("");
   const [recipient, setRecipient] = React.useState(null);
   const [busy, setBusy] = React.useState("");
@@ -975,9 +976,8 @@ function TransferModal({ item, onClose }) {
     setError("");
     setBusy("send");
     try {
-      if (config?.mode === "chain" && walletType !== "embedded") {
-        const { client, account, chain } = await connectWallet(config.chainId);
-        if (!sameAddress(account, wallet)) throw new Error("Switch to the wallet linked to your account.");
+      if (config?.mode === "chain") {
+        const { client, account, chain } = await connectWallet();
         const hash = await client.writeContract({
           account,
           chain,
@@ -993,7 +993,7 @@ function TransferModal({ item, onClose }) {
       setDone(recipient.name);
       emitNftRefresh();
     } catch (err) {
-      setError(err?.shortMessage || err?.message || "Transfer failed.");
+      setError(walletErrorText(err, "Transfer failed."));
     } finally {
       setBusy("");
     }
@@ -1066,7 +1066,6 @@ function TransferModal({ item, onClose }) {
 
 function SellModal({ item, onClose }) {
   const config = useNftConfig();
-  const { wallet, walletType } = useHoldings();
   const chain = config?.mode === "chain";
   const [pricePln, setPricePln] = React.useState(String(item.pricePln || 20));
   const [priceEth, setPriceEth] = React.useState(item.priceEth || "");
@@ -1085,9 +1084,8 @@ function SellModal({ item, onClose }) {
     setBusy(true);
     try {
       const body = { releaseId: item.releaseId, pricePln: price, priceEth: chain ? priceEth : undefined, days: Number(days) };
-      if (chain && walletType !== "embedded") {
-        const { client, account, chain: ch } = await connectWallet(config.chainId);
-        if (!sameAddress(account, wallet)) throw new Error("Switch to the wallet linked to your account.");
+      if (chain) {
+        const { client, account, chain: ch } = await connectWallet();
         const expiresAt = BigInt(Math.floor(Date.now() / 1000) + Number(days) * 86_400);
         const hash = await client.writeContract({
           account,
@@ -1104,7 +1102,7 @@ function SellModal({ item, onClose }) {
       setDone(true);
       emitNftRefresh();
     } catch (err) {
-      setError(err?.shortMessage || err?.message || "Could not list the copy.");
+      setError(walletErrorText(err, "Could not list the copy."));
     } finally {
       setBusy(false);
     }

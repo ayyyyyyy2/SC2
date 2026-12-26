@@ -8,9 +8,12 @@ import {
   TopBarWalletButton,
   emitNftRefresh,
   useHoldings,
+  ensureWalletReady,
   useNftConfig,
   useStreamSource,
+  walletErrorText,
 } from "./nft.jsx";
+import { endPrivySession } from "./privy.jsx";
 import {
   MarketPanel,
   MyCollection,
@@ -145,6 +148,7 @@ function writeSession(session) {
 
 function clearSession() {
   localStorage.removeItem(SESSION_STORAGE_KEY);
+  endPrivySession();
 }
 
 function avatarStorageKey(email) {
@@ -376,7 +380,6 @@ function AuthScreen({ onLoggedIn }) {
   const [name, setName] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
-  const [walletChoice, setWalletChoice] = React.useState("app");
   const [error, setError] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   // Email verification: "pending" screen after sign-up, resend for unverified logins, banner after the link.
@@ -467,7 +470,6 @@ function AuthScreen({ onLoggedIn }) {
             email: normalizedEmail,
             name: name.trim(),
             password,
-            ownWallet: walletChoice === "own",
           }),
         });
         if (res.status === 409) {
@@ -651,40 +653,6 @@ function AuthScreen({ onLoggedIn }) {
                   onChange={(e) => setConfirmPassword(e.target.value)}
                 />
               </Field>
-            ) : null}
-            {mode === "register" ? (
-              <fieldset className="walletChoice">
-                <legend className="fieldLabel">NFT wallet</legend>
-                <label className={`walletChoiceOption${walletChoice === "app" ? " isSelected" : ""}`}>
-                  <input
-                    type="radio"
-                    name="walletChoice"
-                    value="app"
-                    checked={walletChoice === "app"}
-                    onChange={() => setWalletChoice("app")}
-                  />
-                  <span>
-                    <strong>Create a wallet for me</strong>
-                    <span className="walletChoiceHint">Easiest. SC22 keeps the key encrypted; you can export it.</span>
-                  </span>
-                </label>
-                <label className={`walletChoiceOption${walletChoice === "own" ? " isSelected" : ""}`}>
-                  <input
-                    type="radio"
-                    name="walletChoice"
-                    value="own"
-                    checked={walletChoice === "own"}
-                    onChange={() => setWalletChoice("own")}
-                  />
-                  <span>
-                    <strong>I have my own wallet</strong>
-                    <span className="walletChoiceHint">
-                      Hardware, paper or MetaMask. SC22 never sees your key – you link the address with a signature
-                      after signing up.
-                    </span>
-                  </span>
-                </label>
-              </fieldset>
             ) : null}
             {error ? <div className="error">{error}</div> : null}
             {mode === "login" && unverifiedEmail ? (
@@ -2989,6 +2957,7 @@ function AddSongModal({ email }) {
     }
     setBusy(true);
     try {
+      await ensureWalletReady(); // sales are paid to it
       const fd = new FormData();
       fd.set("email", email);
       fd.set("title", title.trim());
@@ -3023,6 +2992,8 @@ function AddSongModal({ email }) {
       setOpen(false);
       window.dispatchEvent(new CustomEvent("refresh-songs"));
       emitNftRefresh();
+    } catch (err) {
+      setError(walletErrorText(err, "Upload failed."));
     } finally {
       setBusy(false);
     }

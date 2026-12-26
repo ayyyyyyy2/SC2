@@ -79,7 +79,7 @@ async function getDb() {
   return mongoClient.db(defaultDbName);
 }
 
-const nft = createNft({ getDb, verifyPassword });
+const nft = createNft({ getDb });
 const emailVerification = createEmailVerification({ getUsersCollection });
 
 async function ensureBuilt() {
@@ -675,9 +675,6 @@ export function handleRequest(req, res) {
                 return;
               }
               const doc = await registerUser({ email, name, password });
-              const withWallet = body?.ownWallet === true
-                ? await nft.markSelfCustody(doc.email)
-                : await nft.ensureWallet(doc.email);
               if (!mustVerify) {
                 writeJson(res, 201, {
                   id: doc.id,
@@ -685,7 +682,7 @@ export function handleRequest(req, res) {
                   name: doc.name,
                   avatarUrl: doc.avatarUrl,
                   wallet_address: doc.wallet_address,
-                  evmWallet: withWallet?.evmWallet || null,
+                  evmWallet: null, // set up later with Privy
                   createdAt: doc.createdAt,
                   token: issueAuthToken(doc.email),
                 });
@@ -783,7 +780,7 @@ export function handleRequest(req, res) {
                 name: user.name,
                 avatarUrl: user.avatarUrl || "",
                 wallet_address: user.wallet_address,
-                evmWallet: (await nft.ensureWallet(user.email))?.evmWallet || null,
+                evmWallet: user.evmWallet || null,
                 createdAt: user.createdAt,
                 token: issueAuthToken(user.email),
               });

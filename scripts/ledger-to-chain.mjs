@@ -1,6 +1,6 @@
 // Going live on Base: moves every test-mode copy onto the blockchain.
 // Each test-mode release is created on the contract (same price, copies, royalty),
-// every copy is minted to its owner's wallet (in-app or MetaMask), open resale offers
+// every copy is minted to its owner's Privy wallet, open resale offers
 // go back to their sellers, and history follows the release. Dry run by default.
 //
 //   npm run nft:go-live -- --pln-per-eth 13000            # show the plan

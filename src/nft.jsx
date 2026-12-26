@@ -2,9 +2,10 @@
 // artist studio. The word "NFT" stays in the background – fans buy a "copy".
 import React from "react";
 import { createPortal } from "react-dom";
-import { createWalletClient, custom, parseEther } from "viem";
+import { createWalletClient, custom, formatEther, formatUnits, parseEther } from "viem";
 import { base, baseSepolia } from "viem/chains";
 import { musicEditionsAbi } from "../shared/musicEditionsAbi.js";
+import { convertPrivyUsdc, fundPrivyWallet, openPrivyWallet } from "./privy.jsx";
 
 const SESSION_STORAGE_KEY = "sc22.session.v1";
 const API_BASE =
@@ -79,6 +80,8 @@ export function ModalPortal({ children }) {
 // Shared state
 
 let configPromise;
+// The account's Privy wallet as last reported by the server (null = not set up yet).
+let linkedWallet = null;
 export function useNftConfig() {
   const [config, setConfig] = React.useState(null);
   React.useEffect(() => {
@@ -103,9 +106,9 @@ export function useHoldings(enabled = true) {
     listings: [],
     orders: [],
     wallet: null,
-    walletType: null,
-    embeddedWallet: null,
+    oldWallet: null,
     balanceEth: null,
+    balanceUsdc: null,
     loaded: false,
   });
   React.useEffect(() => {
@@ -119,6 +122,7 @@ export function useHoldings(enabled = true) {
       try {
         const data = await api("/api/nft/holdings");
         if (!alive) return;
+        linkedWallet = data.wallet || null;
         const ownedSongIds = new Set(data.owned.flatMap((r) => r.songIds || []));
         setState({
           ownedSongIds,
@@ -127,9 +131,9 @@ export function useHoldings(enabled = true) {
           listings: data.listings || [],
           orders: data.orders,
           wallet: data.wallet,
-          walletType: data.walletType,
-          embeddedWallet: data.embeddedWallet,
+          oldWallet: data.oldWallet || null,
           balanceEth: data.balanceEth,
+          balanceUsdc: data.balanceUsdc ?? null,
           loaded: true,
         });
       } catch {
@@ -182,38 +186,77 @@ export function useStreamSource(song) {
 }
 
 // ---------------------------------------------------------------------------
-// Wallet helpers (MetaMask or any injected EIP-1193 wallet)
+// Wallet helpers. Every wallet lives in Privy.
 
 function chainById(id) {
   return id === base.id ? base : baseSepolia;
 }
 
-export async function connectWallet(chainId) {
-  if (!window.ethereum) throw new Error("No browser wallet found. Install MetaMask or a similar wallet.");
-  const chain = chainById(chainId);
-  const [account] = await window.ethereum.request({ method: "eth_requestAccounts" });
-  try {
-    await window.ethereum.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: `0x${chain.id.toString(16)}` }],
-    });
-  } catch (e) {
-    if (e?.code !== 4902) throw e;
-    await window.ethereum.request({
-      method: "wallet_addEthereumChain",
-      params: [
-        {
-          chainId: `0x${chain.id.toString(16)}`,
-          chainName: chain.name,
-          nativeCurrency: chain.nativeCurrency,
-          rpcUrls: chain.rpcUrls.default.http,
-          blockExplorerUrls: [chain.blockExplorers.default.url],
-        },
-      ],
-    });
+async function privyOptions() {
+  const config = await configPromise;
+  if (!config?.privyAppId) throw new Error("Wallets aren't switched on yet. Try again later.");
+  return {
+    appId: config.privyAppId,
+    chainId: config.chainId,
+    email: sessionEmail(),
+    sponsorGas: config.privySponsorGas,
+  };
+}
+
+async function openPrivy() {
+  const options = await privyOptions();
+  return { ...(await openPrivyWallet(options)), chain: chainById(options.chainId) };
+}
+
+// Creates the user's Privy wallet (or reopens it), links it to the account with a free
+// signature and empties an old in-app wallet into it.
+export async function setUpWallet() {
+  const opened = await openPrivy();
+  const { address, provider } = opened;
+  const { message } = await api("/api/nft/wallet/challenge", { method: "POST", body: {} });
+  const hex = `0x${Array.from(new TextEncoder().encode(message), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  const signature = await provider.request({ method: "personal_sign", params: [hex, address] });
+  await api("/api/nft/wallet", { method: "POST", body: { address, signature, provider: "privy" } });
+  linkedWallet = address;
+  // Not fatal: the wallet menu keeps offering "Move" until the old wallet is empty.
+  await api("/api/nft/wallet/move", { method: "POST", body: {} }).catch((e) => console.warn("[wallet] move", e?.message));
+  emitNftRefresh();
+  return opened;
+}
+
+// The wallet ready to sign transactions; sets it up on first use.
+export async function connectWallet() {
+  const opened = linkedWallet ? await openPrivy() : await setUpWallet();
+  if (!sameAddress(opened.address, linkedWallet)) {
+    throw new Error("Privy opened a different wallet than the one on your account. Use “Reconnect” in the wallet menu.");
   }
-  const client = createWalletClient({ chain, transport: custom(window.ethereum) });
-  return { client, account, chain };
+  const client = createWalletClient({ chain: opened.chain, transport: custom(opened.provider) });
+  return { client, account: opened.address, chain: opened.chain };
+}
+
+// Wallets report a missing balance in confusing ways, so check before asking for a signature.
+export async function assertCanPay({ client, account }, priceEth) {
+  const have = BigInt(await client.request({ method: "eth_getBalance", params: [account, "latest"] }));
+  if (have >= parseEther(priceEth)) return;
+  throw new Error(
+    `This costs ${priceEth} ETH and your wallet has ${Number(formatEther(have)).toFixed(4)} ETH. Use “Fill my wallet” in the wallet menu first.`,
+  );
+}
+
+// Card purchases and releases don't need a signature, only an address to use.
+export async function ensureWalletReady() {
+  const config = await configPromise;
+  if (config?.mode === "chain" && !linkedWallet) await setUpWallet();
+}
+
+export function walletErrorText(e, fallback) {
+  const msg = e?.shortMessage || e?.message || "";
+  if (/user exited flow/i.test(msg)) return "You closed the payment window. Nothing was added.";
+  if (e?.code === 4001 || /user rejected|denied/i.test(msg)) return "You cancelled the request.";
+  if (/insufficient funds/i.test(`${msg} ${e?.details || ""}`)) {
+    return "Not enough ETH in your wallet for this and the network fee. Your address is in the wallet menu.";
+  }
+  return msg || fallback;
 }
 
 export function sameAddress(a, b) {
@@ -222,6 +265,9 @@ export function sameAddress(a, b) {
 
 // ---------------------------------------------------------------------------
 // Buying
+
+export const FIRST_WALLET_NOTE =
+  "First time? We'll set up your wallet with Privy: enter the code sent to your email and carry on.";
 
 export function EditionChip({ edition, owned, onClick }) {
   if (!edition) return null;
@@ -285,8 +331,7 @@ export function BuyCopyButton({ song, owned, isArtist, className = "", compact =
 
 export function PurchaseModal({ song, onClose, onPurchased }) {
   const config = useNftConfig();
-  const { wallet, walletType, balanceEth } = useHoldings();
-  const inAppWallet = walletType === "embedded";
+  const { wallet, balanceEth } = useHoldings();
   const edition = song.edition;
   const [accepted, setAccepted] = React.useState(false);
   const [busy, setBusy] = React.useState("");
@@ -299,10 +344,8 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
     try {
       if (method === "crypto") {
         if (!edition.priceEth) throw new Error("This release has no ETH price.");
-        const { client, account, chain } = await connectWallet(config.chainId);
-        if (!sameAddress(account, wallet)) {
-          throw new Error("Switch your wallet to the address linked to your account (see Account → Wallet).");
-        }
+        const { client, account, chain } = await connectWallet();
+        await assertCanPay({ client, account }, edition.priceEth);
         const hash = await client.writeContract({
           account,
           chain,
@@ -314,6 +357,7 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
         });
         await api("/api/nft/purchase", { method: "POST", body: { releaseId: edition.releaseId, method, txHash: hash } });
       } else {
+        await ensureWalletReady();
         const out = await api("/api/nft/purchase", {
           method: "POST",
           body: { releaseId: edition.releaseId, method, acceptTerms: accepted },
@@ -327,7 +371,7 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
       onPurchased?.();
       emitNftRefresh();
     } catch (e) {
-      setError(e?.shortMessage || e?.message || "Purchase failed.");
+      setError(walletErrorText(e, "Purchase failed."));
     } finally {
       setBusy("");
     }
@@ -367,7 +411,7 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
                 </li>
               </ul>
               {needsWallet ? (
-                <div className="error">Link a wallet in Account → Wallet first – your copy is minted to it.</div>
+                <div className="purchaseNote">{FIRST_WALLET_NOTE}</div>
               ) : null}
               <label className="purchaseConsent">
                 <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
@@ -382,7 +426,7 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
                   <button
                     type="button"
                     className="primaryButton"
-                    disabled={!accepted || Boolean(busy) || needsWallet}
+                    disabled={!accepted || Boolean(busy)}
                     onClick={() => void run("card")}
                   >
                     {busy === "card" ? "Opening checkout…" : `Pay ${formatPln(edition.pricePln)} by card`}
@@ -392,23 +436,19 @@ export function PurchaseModal({ song, onClose, onPurchased }) {
                   <button
                     type="button"
                     className="secondaryButton"
-                    disabled={!accepted || Boolean(busy) || needsWallet}
-                    onClick={() => void run(inAppWallet ? "wallet" : "crypto")}
+                    disabled={!accepted || Boolean(busy)}
+                    onClick={() => void run("crypto")}
                   >
                     {busy === "crypto"
                       ? "Confirm in your wallet…"
-                      : busy === "wallet"
-                        ? "Paying from your wallet…"
-                        : inAppWallet
-                          ? `Pay ${edition.priceEth} ETH from my wallet${balanceEth !== null ? ` (balance ${Number(balanceEth).toFixed(4)})` : ""}`
-                          : `Pay ${edition.priceEth} ETH`}
+                      : `Pay ${edition.priceEth} ETH${balanceEth !== null ? ` (you have ${Number(balanceEth).toFixed(4)})` : ""}`}
                   </button>
                 ) : null}
                 {config?.demoPurchases ? (
                   <button
                     type="button"
                     className={config?.cardPayments ? "secondaryButton" : "primaryButton"}
-                    disabled={!accepted || Boolean(busy) || needsWallet}
+                    disabled={!accepted || Boolean(busy)}
                     onClick={() => void run("demo")}
                   >
                     {busy === "demo" ? "Minting…" : "Get it (test mode, free)"}
@@ -469,6 +509,7 @@ function ReleaseModal({ song, onClose }) {
     setError("");
     setBusy(true);
     try {
+      await ensureWalletReady();
       await api("/api/nft/releases", {
         method: "POST",
         body: {
@@ -484,7 +525,7 @@ function ReleaseModal({ song, onClose }) {
       window.dispatchEvent(new CustomEvent("refresh-songs"));
       onClose();
     } catch (err) {
-      setError(err?.message || "Could not create the release.");
+      setError(walletErrorText(err, "Could not create the release."));
     } finally {
       setBusy(false);
     }
@@ -563,34 +604,11 @@ export function CopiesPanel() {
     return () => window.removeEventListener("refresh-studio", loadStudio);
   }, [loadStudio]);
 
-  async function linkWallet() {
-    setError("");
-    setBusy("wallet");
-    try {
-      const { client, account } = await connectWallet(config.chainId);
-      const { message } = await api("/api/nft/wallet/challenge", { method: "POST", body: {} });
-      const signature = await client.signMessage({ account, message });
-      await api("/api/nft/wallet", { method: "POST", body: { address: account, signature } });
-      emitNftRefresh();
-    } catch (e) {
-      setError(e?.shortMessage || e?.message || "Could not link the wallet.");
-    } finally {
-      setBusy("");
-    }
-  }
-
   async function withdraw() {
     setError("");
     setBusy("withdraw");
     try {
-      if (holdings.walletType === "embedded") {
-        await api("/api/nft/withdraw", { method: "POST", body: {} });
-        emitNftRefresh();
-        await loadStudio();
-        return;
-      }
-      const { client, account } = await connectWallet(config.chainId);
-      if (!sameAddress(account, studio?.wallet)) throw new Error("Switch to your linked wallet first.");
+      const { client, account } = await connectWallet();
       await client.writeContract({
         account,
         address: config.contractAddress,
@@ -600,27 +618,10 @@ export function CopiesPanel() {
       });
       setTimeout(() => void loadStudio(), 4000);
     } catch (e) {
-      setError(e?.shortMessage || e?.message || "Withdrawal failed.");
+      setError(walletErrorText(e, "Withdrawal failed."));
     } finally {
       setBusy("");
     }
-  }
-
-  async function useInAppWallet() {
-    setError("");
-    setBusy("wallet");
-    try {
-      await api("/api/nft/wallet/embedded", { method: "POST", body: {} });
-      emitNftRefresh();
-    } catch (e) {
-      setError(e?.message || "Could not switch wallets.");
-    } finally {
-      setBusy("");
-    }
-  }
-
-  function copyAddress() {
-    if (holdings.wallet) navigator.clipboard?.writeText(holdings.wallet).catch(() => {});
   }
 
   async function toggleSales(release) {
@@ -649,7 +650,6 @@ export function CopiesPanel() {
     );
   }
 
-  const explorer = config?.explorer;
   return (
     <div className="copiesPanel">
       <div className="sectionTitle">Copies & wallet</div>
@@ -661,71 +661,7 @@ export function CopiesPanel() {
       {error ? <div className="error">{error}</div> : null}
 
       <div className="copiesRow walletRow">
-        <div className="walletInfo">
-          <div className="copiesLabel">
-            {holdings.walletType === "embedded" ? "Your in-app wallet" : "Your own wallet"}
-            {config?.mode === "chain" ? ` · ${config.chainName}` : ""}
-          </div>
-          <div className="copiesValue walletAddress">
-            {holdings.wallet ? (
-              explorer && config?.mode === "chain" ? (
-                <a href={`${explorer}/address/${holdings.wallet}`} target="_blank" rel="noreferrer">
-                  {holdings.wallet}
-                </a>
-              ) : (
-                holdings.wallet
-              )
-            ) : holdings.walletType === "self" ? (
-              "Not linked yet"
-            ) : (
-              "Creating…"
-            )}
-          </div>
-          {config?.mode === "chain" && holdings.balanceEth !== null ? (
-            <div className="copiesMuted">Balance: {Number(holdings.balanceEth).toFixed(5)} ETH</div>
-          ) : null}
-          {holdings.walletType === "self" ? (
-            <div className="copiesMuted">
-              Link your wallet below. Until then copies are kept on your account{config?.mode === "chain" ? " and you can't buy on-chain" : ""}.
-            </div>
-          ) : holdings.walletType === "external" ? (
-            <div className="copiesMuted">SC22 only knows this address – the key stays with you.</div>
-          ) : config?.mode === "ledger" ? (
-            <div className="copiesMuted">Created for you automatically. Copies move here once the app is on-chain.</div>
-          ) : null}
-        </div>
-        <div className="walletActions">
-          {holdings.wallet ? (
-            <button type="button" className="secondaryButton copiesSmallButton" onClick={copyAddress}>
-              Copy address
-            </button>
-          ) : null}
-          {holdings.walletType === "embedded" ? <ExportKeyButton /> : null}
-          {holdings.walletType === "external" && holdings.embeddedWallet ? (
-            <>
-              <button
-                type="button"
-                className="secondaryButton copiesSmallButton"
-                disabled={busy === "wallet"}
-                onClick={() => void useInAppWallet()}
-              >
-                Use in-app wallet
-              </button>
-              <DeleteInAppKeyButton />
-            </>
-          ) : null}
-          {typeof window !== "undefined" && window.ethereum ? (
-            <button
-              type="button"
-              className="secondaryButton copiesSmallButton"
-              disabled={busy === "wallet"}
-              onClick={() => void linkWallet()}
-            >
-              {busy === "wallet" ? "Check your wallet…" : "Link with MetaMask"}
-            </button>
-          ) : null}
-          <LinkBySignatureButton primary={holdings.walletType === "self"} />
-        </div>
+        <WalletBox holdings={holdings} />
       </div>
 
       <div className="copiesSubTitle">My copies</div>
@@ -783,298 +719,13 @@ export function CopiesPanel() {
                 disabled={busy === "withdraw" || !Number(studio.withdrawableEth)}
                 onClick={() => void withdraw()}
               >
-                {busy === "withdraw"
-                  ? holdings.walletType === "embedded"
-                    ? "Withdrawing…"
-                    : "Confirm in wallet…"
-                  : "Withdraw to my wallet"}
+                {busy === "withdraw" ? "Confirm in wallet…" : "Withdraw to my wallet"}
               </button>
             </div>
           ) : null}
         </>
       ) : null}
     </div>
-  );
-}
-
-// Links a wallet whose key never touches a browser: the user signs the challenge
-// offline (hardware wallet, paper key on an air-gapped computer) and pastes the result.
-function LinkBySignatureButton({ primary }) {
-  const [open, setOpen] = React.useState(false);
-  const [message, setMessage] = React.useState("");
-  const [address, setAddress] = React.useState("");
-  const [signature, setSignature] = React.useState("");
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-
-  async function start() {
-    setError("");
-    setOpen(true);
-    try {
-      const data = await api("/api/nft/wallet/challenge", { method: "POST", body: {} });
-      setMessage(data.message);
-    } catch (e) {
-      setError(e?.message || "Could not start linking.");
-    }
-  }
-
-  function close() {
-    setOpen(false);
-    setMessage("");
-    setAddress("");
-    setSignature("");
-    setError("");
-  }
-
-  async function onSubmit(e) {
-    e.preventDefault();
-    setError("");
-    setBusy(true);
-    try {
-      await api("/api/nft/wallet", { method: "POST", body: { address: address.trim(), signature: signature.trim() } });
-      emitNftRefresh();
-      close();
-    } catch (err) {
-      setError(err?.message || "Could not link the wallet.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const cmd = message ? `cast wallet sign --interactive '${message.replace(/'/g, "'\\''")}'` : "";
-  return (
-    <>
-      <button
-        type="button"
-        className={`${primary ? "primaryButton" : "secondaryButton"} copiesSmallButton`}
-        onClick={() => void start()}
-      >
-        Link by signature
-      </button>
-      {open ? (
-        <ModalPortal>
-          <div className="modalBackdrop" onClick={close}>
-            <div className="modalCard" onClick={(e) => e.stopPropagation()}>
-              <div className="modalTitle">Link your own wallet</div>
-              <div className="purchaseNote">
-                Sign this exact message with your wallet, then paste your address and the signature. The key itself
-                never leaves your device or paper – SC22 only checks the signature. Valid for 30 minutes.
-              </div>
-              {message ? (
-                <div className="exportKeyBox">
-                  <div className="copiesLabel">Message to sign</div>
-                  <pre className="copiesValue walletAddress signMessageBox">{message}</pre>
-                  <button
-                    type="button"
-                    className="secondaryButton copiesSmallButton"
-                    onClick={() => navigator.clipboard?.writeText(message).catch(() => {})}
-                  >
-                    Copy message
-                  </button>
-                  <div className="copiesMuted">
-                    Offline with Foundry (paste the key from paper when asked, on a computer without internet):
-                  </div>
-                  <pre className="copiesValue walletAddress signMessageBox">{cmd}</pre>
-                  <div className="copiesMuted">
-                    Hardware wallet: use “Sign message” in Ledger Live / Trezor Suite, or add <code>--ledger</code> /{" "}
-                    <code>--trezor</code> instead of <code>--interactive</code>.
-                  </div>
-                </div>
-              ) : null}
-              <form className="form" onSubmit={onSubmit}>
-                <label className="field">
-                  <div className="fieldLabel">Wallet address</div>
-                  <input placeholder="0x…" value={address} onChange={(e) => setAddress(e.target.value)} />
-                </label>
-                <label className="field">
-                  <div className="fieldLabel">Signature</div>
-                  <textarea
-                    className="signatureInput"
-                    placeholder="0x…"
-                    rows={3}
-                    value={signature}
-                    onChange={(e) => setSignature(e.target.value)}
-                  />
-                </label>
-                {error ? <div className="error">{error}</div> : null}
-                <button className="primaryButton" disabled={busy || !message || !address || !signature}>
-                  {busy ? "Checking…" : "Link wallet"}
-                </button>
-              </form>
-              <div className="modalActions">
-                <button type="button" className="secondaryButton" onClick={close}>
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
-      ) : null}
-    </>
-  );
-}
-
-// Permanently deletes the stored in-app key once the user runs their own wallet.
-function DeleteInAppKeyButton() {
-  const [open, setOpen] = React.useState(false);
-  const [password, setPassword] = React.useState("");
-  const [confirm, setConfirm] = React.useState(false);
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-
-  function close() {
-    setOpen(false);
-    setPassword("");
-    setConfirm(false);
-    setError("");
-  }
-
-  async function onSubmit(e) {
-    e.preventDefault();
-    setError("");
-    setBusy(true);
-    try {
-      await api("/api/nft/wallet/embedded/delete", { method: "POST", body: { password } });
-      emitNftRefresh();
-      close();
-    } catch (err) {
-      setError(err?.message || "Could not delete the key.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button type="button" className="secondaryButton copiesSmallButton" onClick={() => setOpen(true)}>
-        Delete in-app key
-      </button>
-      {open ? (
-        <ModalPortal>
-          <div className="modalBackdrop" onClick={close}>
-            <div className="modalCard" onClick={(e) => e.stopPropagation()}>
-              <div className="modalTitle">Delete the in-app wallet key</div>
-              <div className="purchaseNote">
-                SC22 will erase the key of your in-app wallet for good and only use your own wallet. Anything still in
-                the in-app wallet would be lost, so this is blocked until it&apos;s empty.
-              </div>
-              <form className="form" onSubmit={onSubmit}>
-                <label className="field">
-                  <div className="fieldLabel">Confirm your password</div>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </label>
-                <label className="purchaseConsent">
-                  <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
-                  <span>I understand this can&apos;t be undone.</span>
-                </label>
-                {error ? <div className="error">{error}</div> : null}
-                <button className="primaryButton" disabled={busy || !password || !confirm}>
-                  {busy ? "Deleting…" : "Delete key"}
-                </button>
-              </form>
-              <div className="modalActions">
-                <button type="button" className="secondaryButton" onClick={close}>
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
-      ) : null}
-    </>
-  );
-}
-
-// Reveals the in-app wallet's private key after re-entering the password, so the
-// user can move the wallet to MetaMask or any other app.
-function ExportKeyButton() {
-  const [open, setOpen] = React.useState(false);
-  const [password, setPassword] = React.useState("");
-  const [result, setResult] = React.useState(null);
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-
-  function close() {
-    setOpen(false);
-    setPassword("");
-    setResult(null);
-    setError("");
-  }
-
-  async function onSubmit(e) {
-    e.preventDefault();
-    setError("");
-    setBusy(true);
-    try {
-      setResult(await api("/api/nft/wallet/export", { method: "POST", body: { password } }));
-      setPassword("");
-    } catch (err) {
-      setError(err?.message || "Could not export the key.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button type="button" className="secondaryButton copiesSmallButton" onClick={() => setOpen(true)}>
-        Export key
-      </button>
-      {open ? (
-        <ModalPortal>
-          <div className="modalBackdrop" onClick={close}>
-            <div className="modalCard" onClick={(e) => e.stopPropagation()}>
-              <div className="modalTitle">Export wallet key</div>
-              <div className="purchaseNote">
-                Anyone with this key controls your wallet and every copy in it. Never share it, and never paste it
-                into a website you don&apos;t trust. Import it into MetaMask to use the wallet outside SC22.
-              </div>
-              {result ? (
-                <div className="exportKeyBox">
-                  <div className="copiesLabel">Address</div>
-                  <div className="copiesValue walletAddress">{result.address}</div>
-                  <div className="copiesLabel">Private key</div>
-                  <div className="copiesValue walletAddress exportKeyValue">{result.privateKey}</div>
-                  <button
-                    type="button"
-                    className="secondaryButton copiesSmallButton"
-                    onClick={() => navigator.clipboard?.writeText(result.privateKey).catch(() => {})}
-                  >
-                    Copy key
-                  </button>
-                </div>
-              ) : (
-                <form className="form" onSubmit={onSubmit}>
-                  <label className="field">
-                    <div className="fieldLabel">Confirm your password</div>
-                    <input
-                      type="password"
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  </label>
-                  {error ? <div className="error">{error}</div> : null}
-                  <button className="primaryButton" disabled={busy || !password}>
-                    {busy ? "Checking…" : "Show key"}
-                  </button>
-                </form>
-              )}
-              <div className="modalActions">
-                <button type="button" className="secondaryButton" onClick={close}>
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
-      ) : null}
-    </>
   );
 }
 
@@ -1112,7 +763,7 @@ export function PurchaseReturnBanner() {
 }
 
 // ---------------------------------------------------------------------------
-// Top bar: wallet menu (status + connect MetaMask)
+// Wallet box (Copies & wallet) and the top bar menu showing it
 
 const WalletIcon = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1126,54 +777,174 @@ function shortAddr(a) {
   return a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "";
 }
 
-// MetaMask if several wallet extensions are installed, otherwise whatever is injected.
-function injectedWallet() {
-  if (typeof window === "undefined" || !window.ethereum) return null;
-  const list = Array.isArray(window.ethereum.providers) ? window.ethereum.providers : [window.ethereum];
-  return list.find((p) => p?.isMetaMask) || list[0] || null;
-}
+const TEST_ETH_URL = "https://portal.cdp.coinbase.com/products/faucet";
 
-function walletErrorText(e) {
-  const msg = e?.shortMessage || e?.message || "";
-  if (e?.code === 4001 || /reject|denied|cancel/i.test(msg)) return "You cancelled the request in MetaMask.";
-  if (e?.code === -32002) return "MetaMask already has a request waiting – open the MetaMask extension to finish it.";
-  return msg || "Could not connect the wallet.";
-}
-
-// Proves ownership with a free signature (no transaction, no network switch needed).
-async function linkInjectedWallet(provider) {
-  const [account] = await provider.request({ method: "eth_requestAccounts" });
-  if (!account) throw new Error("MetaMask returned no account. Unlock MetaMask and try again.");
-  const { message } = await api("/api/nft/wallet/challenge", { method: "POST", body: {} });
-  const hex = `0x${Array.from(new TextEncoder().encode(message), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-  const signature = await provider.request({ method: "personal_sign", params: [hex, account] });
-  await api("/api/nft/wallet", { method: "POST", body: { address: account, signature } });
-  return account;
-}
-
-const WALLET_LABELS = {
-  embedded: "In-app wallet",
-  external: "MetaMask / browser wallet",
-  self: "Your own wallet",
-};
-
-export function TopBarWalletButton() {
+// The user's wallet: set it up, see the address and balance, fill it, move an old in-app wallet over.
+function WalletBox({ holdings }) {
   const config = useNftConfig();
-  const holdings = useHoldings();
-  const [open, setOpen] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
+  const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
   const [note, setNote] = React.useState("");
-  const [hasExtension, setHasExtension] = React.useState(() => Boolean(injectedWallet()));
+  const { wallet, oldWallet } = holdings;
+  const chain = config?.mode === "chain";
+
+  async function run(name, action) {
+    setError("");
+    setNote("");
+    setBusy(name);
+    try {
+      setNote(await action());
+    } catch (e) {
+      setError(walletErrorText(e, "Something went wrong. Try again."));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const setUp = () =>
+    run("setup", async () => {
+      const { address } = await setUpWallet();
+      return `Your wallet ${shortAddr(address)} is ready.`;
+    });
+  const move = () =>
+    run("move", async () => {
+      await api("/api/nft/wallet/move", { method: "POST", body: {} });
+      emitNftRefresh();
+      return "Moved. Everything is in your Privy wallet now.";
+    });
+  const isTestNet = config?.chainId !== base.id;
+  const usdc = BigInt(holdings.balanceUsdc || 0);
+  const usdcText = `${Number(formatUnits(usdc, 6)).toFixed(2)} USDC`;
+  const fill = () =>
+    run("fill", async () => {
+      await fundPrivyWallet({ ...(await privyOptions()), address: wallet });
+      if (isTestNet) return "Practice payment done. Nothing was charged and no money was added.";
+      // The money lands a little after the payment, so look for it a few times.
+      for (const seconds of [0, 20, 60, 180, 420]) setTimeout(emitNftRefresh, seconds * 1000);
+      return "Payment sent. The money shows up here in a few minutes.";
+    });
+  const convert = () =>
+    run("convert", async () => {
+      if (!config.privySponsorGas && !Number(holdings.balanceEth)) {
+        throw new Error("Changing USDC to ETH needs a little ETH in your wallet for the network fee.");
+      }
+      const done = await convertPrivyUsdc({ ...(await privyOptions()), address: wallet, amount: String(usdc) });
+      emitNftRefresh();
+      return done ? "Done. Your ETH is ready to spend." : "Still working. Check your balance in a few minutes.";
+    });
+  const copy = () =>
+    run("copy", async () => {
+      await navigator.clipboard.writeText(wallet);
+      return "Address copied.";
+    });
+
+  if (!holdings.loaded || !config) return <div className="topWalletMuted">Loading…</div>;
+  return (
+    <div className="walletBox">
+      {wallet ? (
+        <div className="topWalletCurrent">
+          <div className="topWalletType">Privy wallet{chain ? ` · ${config.chainName}` : ""}</div>
+          <div className="topWalletAddrRow">
+            <code title={wallet}>{shortAddr(wallet)}</code>
+            <button type="button" className="topWalletLink" onClick={() => void copy()}>
+              Copy
+            </button>
+            {chain && config.explorer ? (
+              <a className="topWalletLink" href={`${config.explorer}/address/${wallet}`} target="_blank" rel="noreferrer">
+                Explorer
+              </a>
+            ) : null}
+            <button type="button" className="topWalletLink" disabled={Boolean(busy)} onClick={() => void setUp()}>
+              {busy === "setup" ? "Opening…" : "Reconnect"}
+            </button>
+          </div>
+          {chain && holdings.balanceEth !== null ? (
+            <div className="topWalletMuted">Balance: {Number(holdings.balanceEth).toFixed(5)} ETH</div>
+          ) : null}
+          {chain && config.privyAppId ? (
+            <button
+              type="button"
+              className="primaryButton topWalletAction walletFillButton"
+              disabled={Boolean(busy)}
+              onClick={() => void fill()}
+            >
+              {busy === "fill" ? "Opening…" : "Fill my wallet"}
+            </button>
+          ) : null}
+          {chain && isTestNet ? (
+            <div className="topWalletMuted">
+              Practice mode: paying here adds nothing.{" "}
+              <a className="topWalletLink" href={TEST_ETH_URL} target="_blank" rel="noreferrer">
+                Get free test ETH
+              </a>
+            </div>
+          ) : null}
+          {chain && usdc > 0n ? (
+            <>
+              <div className="topWalletMuted">
+                You also have {usdcText}. Songs are priced in ETH, so change it before you buy. You get the market rate
+                minus exchange fees.
+              </div>
+              <button
+                type="button"
+                className="secondaryButton topWalletAction"
+                disabled={Boolean(busy)}
+                onClick={() => void convert()}
+              >
+                {busy === "convert" ? "Changing…" : `Change ${usdcText} to ETH`}
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : config.privyAppId ? (
+        <>
+          <div className="topWalletMuted">
+            Your wallet keeps your copies and your earnings. It&apos;s run by Privy, so only you can use it. We&apos;ll
+            send a code to your email.
+          </div>
+          <button
+            type="button"
+            className="primaryButton topWalletAction"
+            disabled={Boolean(busy)}
+            onClick={() => void setUp()}
+          >
+            {busy === "setup" ? "Opening Privy…" : "Set up my wallet"}
+          </button>
+        </>
+      ) : (
+        <div className="topWalletMuted">Wallets aren&apos;t switched on yet.</div>
+      )}
+      {oldWallet ? (
+        <div className="topWalletCurrent">
+          <div className="topWalletType">Old in-app wallet</div>
+          <div className="topWalletMuted">
+            {oldWallet.copies} cop{oldWallet.copies === 1 ? "y" : "ies"} · {Number(oldWallet.eth).toFixed(5)} ETH
+            {wallet ? "" : ". They move to your new wallet when you set it up."}
+          </div>
+          {wallet ? (
+            <button type="button" className="secondaryButton copiesSmallButton" disabled={Boolean(busy)} onClick={() => void move()}>
+              {busy === "move" ? "Moving…" : "Move to Privy"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {error ? <div className="error">{error}</div> : null}
+      {note ? <div className="topWalletOk">{note}</div> : null}
+    </div>
+  );
+}
+
+export function TopBarWalletButton() {
+  const holdings = useHoldings();
+  const [open, setOpen] = React.useState(false);
   const rootRef = React.useRef(null);
   const loggedIn = Boolean(authToken());
 
   React.useEffect(() => {
     if (!open) return undefined;
-    setHasExtension(Boolean(injectedWallet()));
     function onDown(e) {
       // Clicks inside a modal opened from the menu (rendered in a portal) don't close it.
-      if (e.target?.closest?.(".modalBackdrop")) return;
+      if (e.target?.closest?.(".modalBackdrop, [id^='privy-'], #headlessui-portal-root")) return;
       if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
     }
     function onKey(e) {
@@ -1188,106 +959,24 @@ export function TopBarWalletButton() {
   }, [open]);
 
   if (!loggedIn) return null;
-  const address = holdings.wallet;
-  const type = holdings.walletType;
-  const external = type === "external" && address;
-
-  async function connect() {
-    const provider = injectedWallet();
-    setError("");
-    setNote("");
-    if (!provider) {
-      setHasExtension(false);
-      return;
-    }
-    setBusy(true);
-    try {
-      const account = await linkInjectedWallet(provider);
-      emitNftRefresh();
-      setNote(`Connected ${shortAddr(account)}. New copies and sales go to this wallet.`);
-    } catch (e) {
-      setError(walletErrorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      setNote("Address copied.");
-    } catch {
-      setNote(address);
-    }
-  }
-
   return (
     <div className="topWallet" ref={rootRef}>
       <button
         type="button"
-        className={`topWalletButton ${external ? "topWalletButtonOn" : ""} ${open ? "topWalletButtonOpen" : ""}`}
-        onClick={() => {
-          setOpen((v) => !v);
-          setError("");
-          setNote("");
-        }}
+        className={`topWalletButton ${holdings.wallet ? "topWalletButtonOn" : ""} ${open ? "topWalletButtonOpen" : ""}`}
+        onClick={() => setOpen((v) => !v)}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Wallet"
         title="Wallet"
       >
         <WalletIcon />
-        {address ? <span className="topWalletDot" aria-hidden="true" /> : null}
+        {holdings.wallet ? <span className="topWalletDot" aria-hidden="true" /> : null}
       </button>
       {open ? (
         <div className="topWalletMenu" role="dialog" aria-label="Wallet">
           <div className="topWalletMenuTitle">Wallet</div>
-          {address ? (
-            <div className="topWalletCurrent">
-              <div className="topWalletType">{WALLET_LABELS[type] || "Wallet"}</div>
-              <div className="topWalletAddrRow">
-                <code title={address}>{shortAddr(address)}</code>
-                <button type="button" className="topWalletLink" onClick={() => void copy()}>
-                  Copy
-                </button>
-                {config?.mode === "chain" && config?.explorer ? (
-                  <a className="topWalletLink" href={`${config.explorer}/address/${address}`} target="_blank" rel="noreferrer">
-                    Explorer
-                  </a>
-                ) : null}
-              </div>
-              {config?.mode === "chain" && holdings.balanceEth !== null && holdings.balanceEth !== undefined ? (
-                <div className="topWalletMuted">Balance: {holdings.balanceEth} ETH</div>
-              ) : null}
-            </div>
-          ) : (
-            <div className="topWalletMuted">{holdings.loaded ? "No wallet linked yet." : "Loading…"}</div>
-          )}
-
-          {hasExtension ? (
-            <button type="button" className="primaryButton topWalletAction" disabled={busy} onClick={() => void connect()}>
-              <span className="topWalletFox" aria-hidden="true">🦊</span>
-              {busy ? "Confirm in MetaMask…" : external ? "Switch MetaMask account" : "Connect MetaMask"}
-            </button>
-          ) : (
-            <div className="topWalletInstall">
-              <div className="topWalletMuted">
-                MetaMask isn&apos;t installed in this browser. Install the extension (Chrome, Firefox, Brave, Edge), reload
-                this page and click Connect.
-              </div>
-              <a className="primaryButton topWalletAction" href="https://metamask.io/download/" target="_blank" rel="noreferrer">
-                <span className="topWalletFox" aria-hidden="true">🦊</span>
-                Get MetaMask
-              </a>
-            </div>
-          )}
-          <div className="topWalletAlt">
-            <span className="topWalletMuted">Other wallet or cold storage:</span>
-            <LinkBySignatureButton />
-          </div>
-          {busy ? <div className="topWalletMuted">A MetaMask window should open – sign the message (it&apos;s free, no transaction).</div> : null}
-          {error ? <div className="error">{error}</div> : null}
-          {note ? <div className="topWalletOk">{note}</div> : null}
+          <WalletBox holdings={holdings} />
         </div>
       ) : null}
     </div>
