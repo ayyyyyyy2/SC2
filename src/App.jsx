@@ -779,7 +779,7 @@ function useFeed(viewerEmail) {
           Array.isArray(list)
             ? list.filter(
                 (song) =>
-                  song && typeof song === "object" && typeof song.id === "string",
+                  song && typeof song === "object" && typeof song.id === "string" && !song.ownerDeleted,
               )
             : [],
         ),
@@ -1906,6 +1906,7 @@ function PersonalAccountLayout({
   songs,
   loading,
   isOwner,
+  footer = null,
   onBack,
   nowPlaying,
   onPlaySong,
@@ -2183,6 +2184,7 @@ function PersonalAccountLayout({
               </div>
             </div>
           ) : null}
+          {footer}
         </div>
         {isOwner ? <AddSongModal email={user.email} /> : null}
       </div>
@@ -2257,9 +2259,158 @@ function ProfileScreen({
   );
 }
 
+// "Delete account" at the bottom of the user's own page: shows exactly what goes and what
+// stays, then asks for the password.
+function DeleteAccountButton({ token, onDeleted }) {
+  const [open, setOpen] = React.useState(false);
+  const [info, setInfo] = React.useState(null);
+  const [password, setPassword] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  const request = React.useCallback(
+    async (options = {}) => {
+      const res = await fetch(`${API_BASE}/api/account/deletion`, {
+        ...options,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || ""}` },
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      return res.json();
+    },
+    [token],
+  );
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    let cancelled = false;
+    setInfo(null);
+    setPassword("");
+    setError("");
+    request()
+      .then((data) => !cancelled && setInfo(data))
+      .catch((e) => !cancelled && setError(e?.message || "Could not check your account."));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, request]);
+
+  function close() {
+    if (!busy) setOpen(false);
+  }
+
+  async function onSubmit(e) {
+    e.preventDefault();
+    if (busy || !password) return;
+    setBusy(true);
+    setError("");
+    try {
+      await request({ method: "POST", body: JSON.stringify({ password }) });
+      onDeleted();
+    } catch (err) {
+      setError(err?.message || "Could not delete your account.");
+      setBusy(false);
+    }
+  }
+
+  const songs = (n) => `${n} song${n === 1 ? "" : "s"}`;
+  const copies = (n) => `${n} ${n === 1 ? "copy" : "copies"}`;
+  const blocked = Boolean(info?.blockers?.length);
+
+  return (
+    <div className="deleteAccountRow">
+      <button type="button" className="secondaryButton dangerButtonOutline" onClick={() => setOpen(true)}>
+        Delete account
+      </button>
+      {open ? (
+        <ModalPortal>
+          <div className="modalBackdrop" onClick={close}>
+            <form
+              className="modalCard songOptionsWindow deleteAccountWindow"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Delete account"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={onSubmit}
+            >
+              <div className="deleteAccountTitle">Delete account</div>
+              {!info && !error ? <div className="emptyState">Checking your account…</div> : null}
+              {blocked ? (
+                <>
+                  <div className="songDeleteWarning">Before you can delete your account:</div>
+                  <ul className="deleteAccountList">
+                    {info.blockers.map((text) => (
+                      <li key={text}>{text}</li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+              {info && !blocked ? (
+                <>
+                  <div className="songDeleteWarning">This can’t be undone.</div>
+                  <ul className="deleteAccountList">
+                    <li>
+                      Your profile, playlists, likes and comments
+                      {info.songsDeleted ? ` and ${songs(info.songsDeleted)}` : ""} will be deleted.
+                    </li>
+                    {info.songsKept ? (
+                      <li>
+                        {songs(info.songsKept)} with sold copies will stay for the people who bought them, without your
+                        name. New sales stop.
+                      </li>
+                    ) : null}
+                    {info.copiesOwned ? (
+                      <li>
+                        {info.copiesOnChain
+                          ? `The ${copies(info.copiesOwned)} you own will stay in your wallet, but you won’t be able to play them here.`
+                          : `You will lose the ${copies(info.copiesOwned)} you own.`}
+                      </li>
+                    ) : null}
+                    {info.withdrawableEth ? (
+                      <li>You still have {info.withdrawableEth} ETH from sales to withdraw. Do that first.</li>
+                    ) : null}
+                    {info.owedPln ? <li>You are still owed {info.owedPln.toFixed(2)} zł from card sales.</li> : null}
+                    <li>If you bought or sold anything, we keep those sales records and your email.</li>
+                    {info.copiesOnChain ? <li>Your Privy wallet is not deleted. It stays yours.</li> : null}
+                  </ul>
+                  <Field label="Your password">
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      disabled={busy}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </Field>
+                </>
+              ) : null}
+              {error ? (
+                <div className="heroAvatarError" role="alert">
+                  {error}
+                </div>
+              ) : null}
+              <div className="modalActions">
+                <button type="button" className="secondaryButton" disabled={busy} onClick={close}>
+                  {blocked ? "Close" : "Keep account"}
+                </button>
+                {info && !blocked ? (
+                  <button type="submit" className="secondaryButton dangerButton" disabled={busy || !password}>
+                    {busy ? "Deleting…" : "Delete for good"}
+                  </button>
+                ) : null}
+              </div>
+            </form>
+          </div>
+        </ModalPortal>
+      ) : null}
+    </div>
+  );
+}
+
 function AccountScreen({
   viewerEmail,
   user,
+  token,
+  onAccountDeleted,
   onBack,
   nowPlaying,
   onPlaySong,
@@ -2279,6 +2430,7 @@ function AccountScreen({
       songs={songs}
       loading={loading}
       isOwner
+      footer={<DeleteAccountButton token={token} onDeleted={onAccountDeleted} />}
       onBack={onBack}
       nowPlaying={nowPlaying}
       onPlaySong={onPlaySong}
@@ -4298,6 +4450,12 @@ export default function App() {
     setSession(null);
   }
 
+  function onAccountDeleted() {
+    onClearNowPlaying();
+    setScreen("home");
+    onLogout();
+  }
+
   if (!session) return <AuthScreen onLoggedIn={setSession} />;
   if (screen === "for-you") {
     return (
@@ -4442,6 +4600,8 @@ export default function App() {
         <AccountScreen
           viewerEmail={session.user.email}
           user={session.user}
+          token={session.token}
+          onAccountDeleted={onAccountDeleted}
           onBack={() => setScreen("home")}
           nowPlaying={nowPlaying}
           onPlaySong={onPlaySong}

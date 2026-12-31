@@ -3168,3 +3168,31 @@ input.playerSeek.fullPlayerSeek {
     padding-bottom: 6px;
   }
 }
+
+/* Delete account, at the bottom of your own page. */
+.deleteAccountRow {
+  display: flex;
+  justify-content: center;
+  margin: 10px 0 4px;
+}
+.deleteAccountWindow {
+  gap: 10px;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+.deleteAccountTitle {
+  font-size: 20px;
+  font-weight: 850;
+}
+.deleteAccountList {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.deleteAccountWindow .heroAvatarError {
+  color: #ffb3c1;
+  font-weight: 700;
+}

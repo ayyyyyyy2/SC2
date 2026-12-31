@@ -404,6 +404,64 @@ async function deleteSong({ ownerEmail, songId }) {
   return { ok: true, songId: normalizedSongId };
 }
 
+// Deletes an account for good. Songs nobody bought go with it; songs with sold copies stay
+// playable for the people who own them, shown as by "Deleted user". The user record is
+// changed last, so if anything fails midway the user can simply try again.
+async function deleteAccount(user) {
+  const usersCol = await getUsersCollection();
+  const email = normalizeEmail(user.email);
+  const alias = user.deletionAlias || `deleted-${crypto.randomUUID()}@deleted.invalid`;
+  await usersCol.updateOne({ email }, { $set: { deletionAlias: alias } });
+
+  const keptSongIds = await nft.retireArtist(user);
+  const songsCol = await getSongsCollection();
+  const mine = await songsCol.find({ ownerEmail: email }, { projection: { id: 1 } }).toArray();
+  for (const song of mine) {
+    if (!keptSongIds.has(song.id)) await deleteSong({ ownerEmail: email, songId: song.id });
+  }
+  await songsCol.updateMany({ ownerEmail: email }, { $set: { ownerEmail: alias, ownerDeleted: true } });
+  await songsCol.updateMany({ ownerEmail: alias, ownerName: { $exists: true } }, { $set: { ownerName: "Deleted user" } });
+
+  const [libraryCol, playlistsCol, likesCol, commentsCol, subscriptionsCol] = await Promise.all([
+    getLibraryCollection(),
+    getPlaylistsCollection(),
+    getLikesCollection(),
+    getCommentsCollection(),
+    getSubscriptionsCollection(),
+  ]);
+  await Promise.all([
+    libraryCol.deleteMany({ buyerEmail: email }),
+    playlistsCol.deleteMany({ ownerEmail: email }),
+    likesCol.deleteMany({ userEmail: email }),
+    commentsCol.deleteMany({ userEmail: email }),
+    subscriptionsCol.deleteMany({ $or: [{ viewerEmail: email }, { targetEmail: email }] }),
+  ]);
+
+  const hasRecords = await nft.anonymizeRecords(email, alias);
+  if (!hasRecords && !user.walletKeyEnc) {
+    await usersCol.deleteOne({ email });
+    return;
+  }
+  // Sales have to stay traceable for the books and for money still owed, so the contact email
+  // is kept, apart from everything the app shows.
+  const db = await getDb();
+  const deletedAt = new Date().toISOString();
+  await db.collection("deleted_accounts").updateOne({ alias }, { $set: { alias, email, deletedAt } }, { upsert: true });
+  await usersCol.replaceOne(
+    { email },
+    {
+      id: user.id,
+      email: alias,
+      name: "Deleted user",
+      avatarUrl: "",
+      createdAt: user.createdAt,
+      deletedAt,
+      // An old in-app wallet can still receive royalties; without its key they'd be lost.
+      ...(user.walletKeyEnc ? { embeddedWallet: user.embeddedWallet, walletKeyEnc: user.walletKeyEnc } : {}),
+    },
+  );
+}
+
 async function listPlaylistsByEmail(email) {
   const ownerEmail = normalizeEmail(email);
   if (!ownerEmail) return [];
@@ -796,6 +854,48 @@ export function handleRequest(req, res) {
         return;
       }
 
+      // What deleting the account would do (GET), and deleting it (POST, needs the password again).
+      if (pathname === "/api/account/deletion" && (req.method === "GET" || req.method === "POST")) {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", async () => {
+          try {
+            const email = authEmailFrom(req);
+            const user = email ? await findUserByEmail(email) : null;
+            if (!user) {
+              writeJson(res, 401, { error: "Log in again to delete your account." });
+              return;
+            }
+            if (req.method === "GET") {
+              writeJson(res, 200, await nft.accountDeletionInfo(user));
+              return;
+            }
+            let body;
+            try {
+              body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            } catch {
+              writeJson(res, 400, { error: "Invalid JSON" });
+              return;
+            }
+            if (!(await verifyPassword(String(body?.password || ""), user.password))) {
+              writeJson(res, 403, { error: "Incorrect password" });
+              return;
+            }
+            const { blockers } = await nft.accountDeletionInfo(user);
+            if (blockers.length) {
+              writeJson(res, 409, { error: blockers[0], blockers });
+              return;
+            }
+            await deleteAccount(user);
+            writeJson(res, 200, { ok: true });
+          } catch (e) {
+            console.error("[account] deletion", e);
+            writeJson(res, 500, { error: "Your account couldn't be fully deleted. Please try again." });
+          }
+        });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/avatar") {
         const chunks = [];
         req.on("data", (c) => chunks.push(c));
@@ -1089,7 +1189,7 @@ export function handleRequest(req, res) {
             }
             const col = await getSongsCollection();
             const songs = await col
-              .find({ ownerEmail: normalizeEmail(email) })
+              .find({ ownerEmail: normalizeEmail(email), ownerDeleted: { $ne: true } })
               .sort({ createdAt: -1 })
               .limit(100)
               .toArray();
@@ -1236,7 +1336,7 @@ export function handleRequest(req, res) {
           // Match artists by name so "search by artist" also returns their songs.
           const matchingUsers = await usersCol
             .find(
-              { name: rx },
+              { name: rx, deletedAt: { $exists: false } },
               { projection: { email: 1, name: 1, avatarUrl: 1 } },
             )
             .limit(20)
@@ -1274,6 +1374,7 @@ export function handleRequest(req, res) {
 
           const songDocs = await songsCol
             .find({
+              ownerDeleted: { $ne: true },
               $or: [
                 { title: rx },
                 { description: rx },
